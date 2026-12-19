@@ -11,7 +11,10 @@ internal sealed class Config
     public string[] ProcessNames { get; set; } = { "ms-teams", "Teams" };
 
     /// <summary>ポーリング間隔 (ms)。</summary>
-    public int PollIntervalMs { get; set; } = 700;
+    public int PollIntervalMs { get; set; } = 300;
+
+    /// <summary>状態が変わらなくても、この間隔 (ms) で現在の状態を LED に再送する（ボタン直後のズレの答え合わせ）。</summary>
+    public int ResendIntervalMs { get; set; } = 1000;
 
     /// <summary>
     /// 「いまミュート中」を示すボタン名（正規表現、大文字小文字無視）。
@@ -51,7 +54,8 @@ internal sealed class Config
         {
             Log.Error("設定ファイルの読み込みに失敗（既定値を使います）", ex);
         }
-        if (cfg.PollIntervalMs < 200) cfg.PollIntervalMs = 200;
+        if (cfg.PollIntervalMs < 100) cfg.PollIntervalMs = 100;
+        if (cfg.ResendIntervalMs < 200) cfg.ResendIntervalMs = 200;
         return cfg;
     }
 }

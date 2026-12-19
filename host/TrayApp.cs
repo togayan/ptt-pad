@@ -58,6 +58,7 @@ internal sealed class TrayApp : ApplicationContext
         var candidateCount = 0;
         var initialized = false;     // 最初の状態が確定したか
         var sentOk = false;          // confirmed を LED に送れたか
+        long lastSentTick = 0;       // 最後に送った時刻 (Environment.TickCount64)
         var wasConnected = false;
 
         while (!_stop.Wait(_cfg.PollIntervalMs))
@@ -80,10 +81,19 @@ internal sealed class TrayApp : ApplicationContext
                 if (connected && !wasConnected) sentOk = false; // つなぎ直したら現在の状態を再送
                 wasConnected = connected;
 
-                // 通話外 (null) は LED 消灯として扱う
-                if (connected && initialized && !sentOk)
+                // 状態が変わったとき、再接続したとき、一定時間ごとに送る（ボード側が先に切り替えた LED の答え合わせ）
+                if (connected && initialized &&
+                    (!sentOk || Environment.TickCount64 - lastSentTick >= _cfg.ResendIntervalMs))
                 {
-                    sentOk = hid.Send(confirmed == true);
+                    // 通話外 = 0（消灯）、ミュート中 = 1（消灯）、解除中 = 2（点灯）
+                    var code = confirmed switch
+                    {
+                        true => HidLed.StateMuted,
+                        false => HidLed.StateLive,
+                        _ => HidLed.StateIdle,
+                    };
+                    sentOk = hid.Send(code);
+                    lastSentTick = Environment.TickCount64;
                     if (!sentOk) wasConnected = false;
                 }
 
@@ -95,7 +105,7 @@ internal sealed class TrayApp : ApplicationContext
             }
         }
 
-        try { hid.Send(false); } catch { /* 終了時は消灯を試みるだけ */ }
+        try { hid.Send(HidLed.StateIdle); } catch { /* 終了時は消灯を試みるだけ */ }
     }
 
     private void Post(bool? state, string text)
