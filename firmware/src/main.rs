@@ -144,9 +144,9 @@ async fn main(_spawner: Spawner) {
     let p = embassy_rp::init(Default::default());
     let mut bootsel = p.BOOTSEL;
 
-    // 外付けタクトスイッチ: GP13 と GND の間につなぐ（内蔵プルアップを使うので、押すと Low）。
-    // 別のピンにするときは PIN_13 を変える。
-    let switch = Input::new(p.PIN_13, Pull::Up);
+    // 外付けタクトスイッチ: GP1（基板の 2 番ピン）と GND（3 番ピン）の間につなぐ。
+    // 内蔵プルアップを使うので、押すと Low。別のピンにするときは PIN_1 を変える。
+    let switch = Input::new(p.PIN_1, Pull::Up);
 
     // 外付け LED のピン。変えたいときはここだけ（例: p.PIN_15）。
     let mut led = Output::new(p.PIN_14, Level::Low);
