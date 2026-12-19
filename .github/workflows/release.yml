@@ -10,42 +10,64 @@ on:
         description: 'リリースのタグ (例: v0.1.0)。無ければ実行したコミットに作られる'
         required: true
 
+# 既定は読み取りだけ。書き込み権限は、リリースを公開する publish ジョブにだけ付ける
 permissions:
-  contents: write
+  contents: read
+
+env:
+  # 手動実行の入力をシェルに直接埋め込まないよう、いったん環境変数に入れて使う
+  TAG: ${{ inputs.tag || github.ref_name }}
 
 jobs:
-  firmware:
+  check-tag:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - name: Validate tag name
+        run: |
+          if ! printf '%s' "$TAG" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$'; then
+            echo "タグ名は vX.Y.Z の形にしてください" >&2
+            exit 1
+          fi
+
+  firmware:
+    needs: check-tag
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          toolchain: stable
           targets: thumbv6m-none-eabi
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: firmware
       - working-directory: firmware
         run: cargo build --release --locked
-      - run: cargo install elf2uf2-rs --locked --no-default-features
-      - run: elf2uf2-rs firmware/target/thumbv6m-none-eabi/release/ptt-pad ptt-pad-${{ inputs.tag || github.ref_name }}.uf2
-      - uses: actions/upload-artifact@v4
+      - run: cargo install elf2uf2-rs --version 2.2.0 --locked --no-default-features
+      - run: elf2uf2-rs firmware/target/thumbv6m-none-eabi/release/ptt-pad ptt-pad-$TAG.uf2
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: release-uf2
           path: ptt-pad-${{ inputs.tag || github.ref_name }}.uf2
           if-no-files-found: error
 
   pc:
+    needs: check-tag
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-dotnet@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4
         with:
           dotnet-version: 11.0.x
       - run: dotnet publish host/PttPad.csproj -c Release -r win-x64 --self-contained false -o out/PttPad
       - name: Zip
         shell: pwsh
-        run: Compress-Archive -Path out/PttPad/* -DestinationPath "PttPad-win-x64-${{ inputs.tag || github.ref_name }}.zip"
-      - uses: actions/upload-artifact@v4
+        run: Compress-Archive -Path out/PttPad/* -DestinationPath "PttPad-win-x64-$env:TAG.zip"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: release-pc
           path: PttPad-win-x64-${{ inputs.tag || github.ref_name }}.zip
@@ -54,8 +76,10 @@ jobs:
   publish:
     needs: [firmware, pc]
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           pattern: release-*
           path: dist
@@ -64,7 +88,6 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          TAG="${{ inputs.tag || github.ref_name }}"
           # GitHub の画面から先にリリースを作ってあれば、ファイルを追加するだけにする
           if gh release view "$TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then
             gh release upload "$TAG" dist/* --clobber --repo "${{ github.repository }}"
