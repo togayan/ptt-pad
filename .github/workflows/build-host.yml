@@ -1,0 +1,26 @@
+name: build-host
+
+on:
+  push:
+    branches: ['**']
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 11.0.x
+
+      - name: Publish (framework-dependent, win-x64)
+        run: dotnet publish host/PttPad.csproj -c Release -r win-x64 --self-contained false -o out/PttPad
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PttPad-win-x64
+          path: out/PttPad
+          if-no-files-found: error

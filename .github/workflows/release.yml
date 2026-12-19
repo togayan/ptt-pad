@@ -1,0 +1,74 @@
+name: release
+
+# v0.1.0 のようなタグを push すると、ファーム(UF2)と PC 側(PttPad)をビルドして Releases に添付する
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'リリースのタグ (例: v0.1.0)。無ければ実行したコミットに作られる'
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  firmware:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: thumbv6m-none-eabi
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: firmware
+      - working-directory: firmware
+        run: cargo build --release --locked
+      - run: cargo install elf2uf2-rs --locked --no-default-features
+      - run: elf2uf2-rs firmware/target/thumbv6m-none-eabi/release/ptt-pad ptt-pad-${{ inputs.tag || github.ref_name }}.uf2
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-uf2
+          path: ptt-pad-${{ inputs.tag || github.ref_name }}.uf2
+          if-no-files-found: error
+
+  pc:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 11.0.x
+      - run: dotnet publish host/PttPad.csproj -c Release -r win-x64 --self-contained false -o out/PttPad
+      - name: Zip
+        shell: pwsh
+        run: Compress-Archive -Path out/PttPad/* -DestinationPath "PttPad-win-x64-${{ inputs.tag || github.ref_name }}.zip"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-pc
+          path: PttPad-win-x64-${{ inputs.tag || github.ref_name }}.zip
+          if-no-files-found: error
+
+  publish:
+    needs: [firmware, pc]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: release-*
+          path: dist
+          merge-multiple: true
+      - name: Create release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="${{ inputs.tag || github.ref_name }}"
+          # GitHub の画面から先にリリースを作ってあれば、ファイルを追加するだけにする
+          if gh release view "$TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then
+            gh release upload "$TAG" dist/* --clobber --repo "${{ github.repository }}"
+          else
+            gh release create "$TAG" dist/* --repo "${{ github.repository }}" \
+              --title "$TAG" --generate-notes --target "${{ github.sha }}"
+          fi
