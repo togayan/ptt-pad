@@ -148,6 +148,58 @@ internal static class VoiceTypingWin32
         }
     }
 
+
+    private static bool IsShown(IntPtr h)
+    {
+        if (!IsWindowVisible(h)) return false;
+        var cloaked = 0;
+        try { DwmGetWindowAttribute(h, DWMWA_CLOAKED, out cloaked, 4); } catch { }
+        return cloaked == 0;
+    }
+
+    /// <summary>
+    /// 候補プロセス（TextInputHost 等）のウィンドウの今の状態。全部 1 行ずつ書き、表示中（visible かつ cloak されていない）のものは UIA の中身も読む。
+    /// </summary>
+    public static void PanelState(StringBuilder sb, bool raw)
+    {
+        var n = 0;
+        foreach (var h in AllWindows())
+        {
+            GetWindowThreadProcessId(h, out var pid);
+            if (!IsCandidateProcess(pid)) continue;
+            n++;
+            var shown = IsShown(h);
+            sb.AppendLine($"  {(shown ? "●表示中" : "○非表示")} {Describe(h, raw)}");
+            if (!shown) continue;
+            try
+            {
+                var nodes = 0;
+                var inner = new StringBuilder();
+                VoiceTypingDiagnostics.Dump(AutomationElement.FromHandle(h), 0, raw, inner, ref nodes, 400);
+                foreach (var l in inner.ToString().Split('\n'))
+                    if (l.Trim().Length > 0) sb.AppendLine("      " + l.TrimEnd('\r'));
+            }
+            catch (Exception ex)
+            {
+                sb.AppendLine($"      UIA 読み取り失敗: {ex.GetType().Name}");
+            }
+        }
+        if (n == 0) sb.AppendLine("  候補プロセスのウィンドウなし");
+    }
+
+    private static readonly bool[] KeyPrev = new bool[1];
+
+    /// <summary>Enter キーが「今、押された」（離している→押している）かどうか。Enter 以外のキーは見ない。</summary>
+    public static bool EnterPressedEdge()
+    {
+        var down = (GetAsyncKeyState(0x0D) & 0x8000) != 0;
+        var edge = down && !KeyPrev[0];
+        KeyPrev[0] = down;
+        return edge;
+    }
+
+    [DllImport("user32.dll")] private static extern short GetAsyncKeyState(int vKey);
+
     /// <summary>候補プロセスのウィンドウだけを短く（変化の確認用）。</summary>
     public static string CandidateSummary(bool raw)
     {

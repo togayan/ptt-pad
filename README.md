@@ -133,7 +133,14 @@ PttPad.exe --diagnose-voicetyping 名前 --watch 60 --interval 2
 - `--raw`: ボタン以外の名前も全部出します（共有前に必ず中身を確認）。
 - 終わるとダイアログでファイルの場所が出ます。保存先は `%LOCALAPPDATA%\ptt-pad\diagnose-voicetyping-*.txt` です。
 
-手順の例（メモ帳などの文字を入れられる窓を前に出しておく）:
+**ガイド付き（おすすめ）**: `PttPad.exe --diagnose-voicetyping guided --guided`
+
+画面の右上に案内のウィンドウが出て、手順（メモ帳を前に出す → Win+H で開く → 聞き取り中 → 話す → 黙って待つ → もう一度 Win+H → … → Esc で閉じる）を 1 つずつ指示します。
+操作が終わるたびに **Enter**（または案内の「次へ」）を押すと、記録に時刻付きの印が入り、その時点の TextInputHost などのウィンドウの中身（ボタンの名前・AutomationId・トグル状態・有効/無効）も書き出します。
+イベントの記録は手順の間ずっと続きます。案内のウィンドウはフォーカスを奪わないので、メモ帳に文字を入れたまま進められます。
+このツールが見るのは「Enter キーが押されたかどうか」だけです（他のキーや入力内容は見ません）。出力は `diagnose-voicetyping-guided-*.txt` です。
+
+時間で記録する場合の手順の例（メモ帳などの文字を入れられる窓を前に出しておく）:
 
 1. パネルを出す前: `PttPad.exe --diagnose-voicetyping closed`
 2. `PttPad.exe --diagnose-voicetyping session --watch 60` を実行し、60 秒の間に

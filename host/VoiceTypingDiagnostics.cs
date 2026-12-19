@@ -82,6 +82,110 @@ internal static class VoiceTypingDiagnostics
         return path;
     }
 
+
+    private static readonly string[][] GuidedSteps =
+    {
+        new[] { "メモ帳を前に出す", "メモ帳（など文字を入れられる窓）を前に出して、文字を入れる場所をクリックしてください。\n終わったら Enter。" },
+        new[] { "Win+H で音声入力を開く", "Win+H を押して、音声入力のパネルを出してください。\nパネルが出たら（まだ話さない）Enter。" },
+        new[] { "聞き取り中にする", "パネルのマイクが「聞き取り中」の表示になるまで待ってください（ならなければ、マイクを 1 回押す）。\n聞き取り中の表示になったら Enter。" },
+        new[] { "話す", "短く話してください（例: 「あいうえお」）。文字が入るのを確認して、話し終わったら Enter。" },
+        new[] { "黙って待つ", "何も話さずに 10 秒ほど待ってください。聞き取りが止まったら（または止まらなくても 10 秒たったら）Enter。" },
+        new[] { "Win+H をもう一度押す", "Win+H をもう一度押してください（止まる／再開する）。\n押して、表示が変わったら Enter。" },
+        new[] { "もう一度 Win+H を押す", "もう一度 Win+H を押してください。\n押して、表示が変わったら Enter。" },
+        new[] { "Esc で閉じる", "Esc を押して、パネルを閉じてください。\n閉じたら Enter。" },
+        new[] { "閉じた状態", "そのまま 3 秒ほど待ってから Enter（終了します）。" },
+    };
+
+    /// <summary>
+    /// ガイド付きの診断: 手順を 1 つずつ案内し、Enter（またはボタン）のたびに時刻付きの印と、その時の TextInputHost 等の中身を記録する。
+    /// イベント（SetWinEventHook・UIA フォーカス）は手順の間ずっと記録する。
+    /// </summary>
+    public static string RunGuided(string label, bool raw)
+    {
+        Directory.CreateDirectory(Log.Dir);
+        var safeLabel = Regex.Replace(label, @"[^A-Za-z0-9_\-]", "_");
+        var path = Path.Combine(Log.Dir, $"diagnose-voicetyping-guided-{DateTime.Now:yyyyMMdd-HHmmss}{(safeLabel.Length > 0 ? "-" + safeLabel : "")}.txt");
+        var utf8 = new UTF8Encoding(true);
+
+        var sb = new StringBuilder();
+        sb.AppendLine("# ptt-pad 音声入力（Win+H）ガイド付き診断");
+        sb.AppendLine($"# 時刻: {DateTime.Now:yyyy-MM-dd HH:mm:ss}");
+        sb.AppendLine($"# ラベル: {label}");
+        sb.AppendLine($"# 名前の出力: {(raw ? "すべて (raw)" : "ボタン類のみ（他は文字数だけ）")}");
+        sb.AppendLine($"# OS: {Environment.OSVersion.Version}  .NET: {Environment.Version}");
+        sb.AppendLine("# 進め方: 案内のウィンドウの指示どおりに操作し、終わるたびに Enter（このツールは Enter キーが押されたかどうかだけを見ます）");
+        sb.AppendLine();
+        File.WriteAllText(path, sb.ToString(), utf8);
+
+        var next = false;
+        var abort = false;
+        GuidedForm? form = null;
+        var ready = new System.Threading.ManualResetEventSlim(false);
+        var uiThread = new Thread(() =>
+        {
+            form = new GuidedForm(() => next = true, () => abort = true);
+            form.HandleCreated += (_, _) => ready.Set();
+            System.Windows.Forms.Application.Run(form);
+        });
+        uiThread.SetApartmentState(ApartmentState.STA);
+        uiThread.IsBackground = true;
+        uiThread.Start();
+        ready.Wait(5000);
+
+        void Append(string text) => File.AppendAllText(path, text, utf8);
+        void SetStep(string title, string text)
+        {
+            try { form?.BeginInvoke(new Action(() => form.SetStep(title, text))); } catch { }
+        }
+
+        using (var watcher = new VoiceTypingWin32.EventWatcher(raw))
+        {
+            VoiceTypingWin32.EnterPressedEdge(); // 起動時に押されていた Enter を捨てる
+            string? lastState = null;
+            for (var i = 0; i < GuidedSteps.Length && !abort; i++)
+            {
+                var title = $"手順 {i + 1} / {GuidedSteps.Length}: {GuidedSteps[i][0]}";
+                SetStep(title, GuidedSteps[i][1]);
+                Append($"\n## 手順 {i + 1}: {GuidedSteps[i][0]}  （開始 {DateTime.Now:HH:mm:ss.fff}）\n");
+                next = false;
+                var lastPoll = Environment.TickCount64;
+                var lastEnter = Environment.TickCount64;
+                while (!next && !abort)
+                {
+                    VoiceTypingWin32.Pump(100);
+                    var ev = watcher.Drain();
+                    if (ev.Length > 0) Append(ev);
+                    if (Environment.TickCount64 - lastPoll >= 1000)
+                    {
+                        lastPoll = Environment.TickCount64;
+                        var st = new StringBuilder();
+                        VoiceTypingWin32.PanelState(st, raw);
+                        var s = st.ToString();
+                        if (s != lastState)
+                        {
+                            Append($"  [{DateTime.Now:HH:mm:ss.fff}] 状態が変わった:\n{s}");
+                            lastState = s;
+                        }
+                    }
+                    if (VoiceTypingWin32.EnterPressedEdge() && Environment.TickCount64 - lastEnter > 400) next = true;
+                }
+                if (abort) break;
+                var mark = new StringBuilder();
+                mark.AppendLine($"  ▶ Enter {DateTime.Now:HH:mm:ss.fff}  手順 {i + 1}「{GuidedSteps[i][0]}」を終えた時点の状態:");
+                var ev2 = watcher.Drain();
+                if (ev2.Length > 0) mark.Append(ev2);
+                VoiceTypingWin32.PanelState(mark, raw);
+                Append(mark.ToString());
+                lastState = null;
+            }
+            Append(abort ? $"\n## 中止 {DateTime.Now:HH:mm:ss}\n" : $"\n## 終了 {DateTime.Now:HH:mm:ss}\n");
+        }
+
+        try { form?.BeginInvoke(new Action(() => form.Close())); } catch { }
+        Log.Info($"音声入力のガイド付き診断を書き出しました: {Path.GetFileName(path)}");
+        return path;
+    }
+
     private sealed record Win(AutomationElement El, string Process, string Cls, string Title, bool Offscreen, bool Candidate);
 
     private static List<Win> TopLevel()
@@ -182,9 +286,9 @@ internal static class VoiceTypingDiagnostics
 
     private static string TypeName(ControlType t) => t.ProgrammaticName.Replace("ControlType.", "");
 
-    internal static void Dump(AutomationElement el, int depth, bool raw, StringBuilder sb, ref int nodes)
+    internal static void Dump(AutomationElement el, int depth, bool raw, StringBuilder sb, ref int nodes, int maxNodes = MaxNodes)
     {
-        if (nodes >= MaxNodes || depth > MaxDepth) return;
+        if (nodes >= maxNodes || depth > MaxDepth) return;
         nodes++;
 
         var info = el.Current;
@@ -201,7 +305,7 @@ internal static class VoiceTypingDiagnostics
         if (!string.IsNullOrEmpty(info.AutomationId)) line.Append($" id=\"{Truncate(info.AutomationId, 60)}\"");
         if (!string.IsNullOrEmpty(info.ClassName)) line.Append($" class=\"{Truncate(info.ClassName, 40)}\"");
         if (info.IsOffscreen) line.Append(" offscreen");
-        if (!info.IsEnabled) line.Append(" disabled");
+        line.Append(info.IsEnabled ? " enabled" : " disabled");
         if (buttonLike || info.ControlType == ControlType.Window || info.ControlType == ControlType.Pane)
         {
             line.Append(" patterns=[" + SupportedPatterns(el) + "]");
@@ -213,11 +317,11 @@ internal static class VoiceTypingDiagnostics
         AutomationElement? child;
         try { child = TreeWalker.RawViewWalker.GetFirstChild(el); }
         catch { return; }
-        while (child != null && nodes < MaxNodes)
+        while (child != null && nodes < maxNodes)
         {
             try
             {
-                Dump(child, depth + 1, raw, sb, ref nodes);
+                Dump(child, depth + 1, raw, sb, ref nodes, maxNodes);
                 child = TreeWalker.RawViewWalker.GetNextSibling(child);
             }
             catch { break; }
