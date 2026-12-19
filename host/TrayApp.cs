@@ -87,7 +87,7 @@ internal sealed class TrayApp : ApplicationContext
                 {
                     // 話せる（ミュート解除中）の間だけ点灯。通話外とミュート中は消灯
                     var code = confirmed == false ? HidLed.LedOn : HidLed.LedOff;
-                    sentOk = hid.Send(code);
+                    sentOk = hid.Send(_cfg.TeamsKey, code);
                     lastSentTick = Environment.TickCount64;
                     if (!sentOk) wasConnected = false;
                 }
@@ -100,7 +100,7 @@ internal sealed class TrayApp : ApplicationContext
             }
         }
 
-        try { hid.Send(HidLed.LedOff); } catch { /* 終了時は消灯を試みるだけ */ }
+        try { hid.Send(_cfg.TeamsKey, HidLed.LedOff); } catch { /* 終了時は消灯を試みるだけ */ }
     }
 
     private void Post(bool? state, string text)

@@ -12,6 +12,7 @@
 pip の場合:  pip install hidapi  のあと  python tools/pad_check.py test
 
 HID の形（ファームの firmware/src/main.rs と同じ）:
+    キー番号は、前面から見て左から 1, 2, 3, 4。
     入力 1 バイト: bit0..bit3 = キー1..キー4 が押されている, bit4 = BOOTSEL
     出力 4 バイト: キー1..キー4 の LED  0 = 消灯, 1 = 点灯, 2 = ゆっくり点滅, 3 = 速い点滅
 """
