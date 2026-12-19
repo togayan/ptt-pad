@@ -144,9 +144,10 @@ async fn main(_spawner: Spawner) {
     let p = embassy_rp::init(Default::default());
     let mut bootsel = p.BOOTSEL;
 
-    // 外付けタクトスイッチ: GP13 と GND の間につなぐ（内蔵プルアップを使うので、押すと Low）。
-    // 別のピンにするときは PIN_13 を変える。
-    let switch = Input::new(p.PIN_13, Pull::Up);
+    // 外付けタクトスイッチ: GP16（基板の 21 番ピン）と GND（23 番ピンなど）の間につなぐ。
+    // 内蔵プルアップを使うので、押すと Low。別のピンにするときは PIN_16 を変える。
+    // 注意: GP16 は W5500 の SPI (MISO) と共用のピン。ファームは W5500 を使わないが、実機で要確認。
+    let switch = Input::new(p.PIN_16, Pull::Up);
 
     // 外付け LED のピン。変えたいときはここだけ（例: p.PIN_15）。
     let mut led = Output::new(p.PIN_14, Level::Low);
