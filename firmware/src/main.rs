@@ -2,7 +2,7 @@
 //!
 //! USB では「ベンダー定義の HID デバイス」1 つに見える（ドライバー不要）。キーボードにはならない。
 //! - 入力レポート (ボード → PC, 1 バイト): 押されているキーのビットマスク
-//!     bit0..bit3 = キー1..キー4, bit4 = BOOTSEL（USE_BOOTSEL が true のとき）
+//!     bit0..bit3 = キー1..キー4（前面から見て左から 1, 2, 3, 4）, bit4 = BOOTSEL（USE_BOOTSEL が true のとき）
 //!   変化したときと、1 秒ごとに送る。
 //! - 出力レポート (PC → ボード, 4 バイト): キー1..キー4 の LED の動作
 //!     0 = 消灯, 1 = 点灯, 2 = ゆっくり点滅 (1 Hz), 3 = 速い点滅 (4 Hz)
@@ -105,23 +105,23 @@ async fn main(_spawner: Spawner) {
     let p = embassy_rp::init(Default::default());
     let mut bootsel = p.BOOTSEL;
 
-    // --- ピン配置（Pico のピン番号）。キー1 が右端、キー4 が左端 ---
-    //   キー1: LED = 1 番ピン GP0,  スイッチ = 2 番ピン GP1
-    //   キー2: LED = 6 番ピン GP4,  スイッチ = 7 番ピン GP5
-    //   キー3: LED = 11 番ピン GP8, スイッチ = 12 番ピン GP9
-    //   キー4: LED = 19 番ピン GP14, スイッチ = 20 番ピン GP15
+    // --- ピン配置（Pico のピン番号）。前面から見て、キー1 が左端、キー4 が右端 ---
+    //   キー1: LED = 19 番ピン GP14, スイッチ = 20 番ピン GP15
+    //   キー2: LED = 11 番ピン GP8,  スイッチ = 12 番ピン GP9
+    //   キー3: LED = 6 番ピン GP4,   スイッチ = 7 番ピン GP5
+    //   キー4: LED = 1 番ピン GP0,   スイッチ = 2 番ピン GP1
     // スイッチは片側を GPIO、もう片側を GND につなぐ（内蔵プルアップを使うので、押すと Low）。
     let mut leds = [
-        Output::new(p.PIN_0, Level::Low),
-        Output::new(p.PIN_4, Level::Low),
-        Output::new(p.PIN_8, Level::Low),
         Output::new(p.PIN_14, Level::Low),
+        Output::new(p.PIN_8, Level::Low),
+        Output::new(p.PIN_4, Level::Low),
+        Output::new(p.PIN_0, Level::Low),
     ];
     let switches = [
-        Input::new(p.PIN_1, Pull::Up),
-        Input::new(p.PIN_5, Pull::Up),
-        Input::new(p.PIN_9, Pull::Up),
         Input::new(p.PIN_15, Pull::Up),
+        Input::new(p.PIN_9, Pull::Up),
+        Input::new(p.PIN_5, Pull::Up),
+        Input::new(p.PIN_1, Pull::Up),
     ];
 
     // --- USB デバイスの設定 ---
@@ -215,7 +215,7 @@ async fn main(_spawner: Spawner) {
         }
     };
 
-    // --- LED: 起動時に順番に点灯し、あとは PC の指示（最初の指示が来るまでは押している間だけ点灯） ---
+    // --- LED: 起動時に左から右へ順番に点灯し、あとは PC の指示（最初の指示が来るまでは押している間だけ点灯） ---
     let led_fut = async {
         for led in leds.iter_mut() {
             set_led(led, true);

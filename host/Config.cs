@@ -28,6 +28,9 @@ internal sealed class Config
     /// <summary>候補から外す語（全員をミュート、通知のミュート、など別機能のボタン）。</summary>
     public string ExcludePattern { get; set; } = @"mute all|everyone|participants|notification|speaker|camera|video|全員|参加者|通知|スピーカー|カメラ|ビデオ";
 
+    /// <summary>Teams の「話せる」状態を表示するキー (1〜4。前面から見て左から数える)。既定は右端のキー 4。</summary>
+    public int TeamsKey { get; set; } = 4;
+
     /// <summary>VID/PID は firmware の src/main.rs と同じ。</summary>
     public ushort VendorId { get; set; } = 0x1209;
     public ushort ProductId { get; set; } = 0x0001;
@@ -55,6 +58,7 @@ internal sealed class Config
             Log.Error("設定ファイルの読み込みに失敗（既定値を使います）", ex);
         }
         if (cfg.PollIntervalMs < 100) cfg.PollIntervalMs = 100;
+        if (cfg.TeamsKey < 1 || cfg.TeamsKey > 4) cfg.TeamsKey = 4;
         if (cfg.ResendIntervalMs < 200) cfg.ResendIntervalMs = 200;
         return cfg;
     }

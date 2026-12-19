@@ -6,9 +6,9 @@ namespace PttPad;
 
 /// <summary>
 /// ptt-pad のベンダー定義 HID インターフェース (usage page 0xFF00) に、
-/// 出力レポート [0x00, キー1 の LED, キー2, キー3, キー4] を送る（4 キー版ファーム用）。
+/// 出力レポート [0x00, キー1 の LED, キー2, キー3, キー4] を送る（4 キー版ファーム用。キーは前面から見て左から 1〜4）。
 /// LED の動作: 0 = 消灯, 1 = 点灯, 2 = ゆっくり点滅, 3 = 速い点滅。
-/// 今は Teams のミュート状態をキー1 の LED にだけ反映する（キー2〜4 は消灯）。
+/// 今は Teams のミュート状態を、指定した 1 つのキーの LED にだけ反映する（他のキーは消灯）。
 /// 外部ライブラリなしで Windows の HID API を直接呼ぶ。
 /// </summary>
 internal sealed class HidLed : IDisposable
@@ -46,13 +46,13 @@ internal sealed class HidLed : IDisposable
     public const byte LedOff = 0;
     public const byte LedOn = 1;
 
-    /// <summary>キー1 の LED の動作を送る（他のキーは消灯）。失敗したらハンドルを閉じて false（次回また探す）。</summary>
-    public bool Send(byte key1Led)
+    /// <summary>指定したキー (1〜4) の LED の動作を送る（他のキーは消灯）。失敗したらハンドルを閉じて false（次回また探す）。</summary>
+    public bool Send(int key, byte led)
     {
         if (!EnsureOpen()) return false;
         var buf = new byte[Math.Max(_outputLength, 5)];
         buf[0] = 0x00; // レポート ID なし
-        buf[1] = key1Led;
+        buf[Math.Clamp(key, 1, 4)] = led;
         if (!WriteFile(_handle!, buf, (uint)buf.Length, out _, IntPtr.Zero))
         {
             Log.Info($"HID 書き込み失敗 (Win32 エラー {Marshal.GetLastWin32Error()})。再接続を待ちます");
