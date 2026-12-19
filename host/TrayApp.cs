@@ -85,13 +85,8 @@ internal sealed class TrayApp : ApplicationContext
                 if (connected && initialized &&
                     (!sentOk || Environment.TickCount64 - lastSentTick >= _cfg.ResendIntervalMs))
                 {
-                    // 通話外 = 0（消灯）、ミュート中 = 1（消灯）、解除中 = 2（点灯）
-                    var code = confirmed switch
-                    {
-                        true => HidLed.StateMuted,
-                        false => HidLed.StateLive,
-                        _ => HidLed.StateIdle,
-                    };
+                    // 話せる（ミュート解除中）の間だけ点灯。通話外とミュート中は消灯
+                    var code = confirmed == false ? HidLed.LedOn : HidLed.LedOff;
                     sentOk = hid.Send(code);
                     lastSentTick = Environment.TickCount64;
                     if (!sentOk) wasConnected = false;
@@ -105,7 +100,7 @@ internal sealed class TrayApp : ApplicationContext
             }
         }
 
-        try { hid.Send(HidLed.StateIdle); } catch { /* 終了時は消灯を試みるだけ */ }
+        try { hid.Send(HidLed.LedOff); } catch { /* 終了時は消灯を試みるだけ */ }
     }
 
     private void Post(bool? state, string text)
