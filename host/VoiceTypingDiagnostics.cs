@@ -19,9 +19,10 @@ internal static class VoiceTypingDiagnostics
     private const int MaxNodes = 1500;
     private const int MaxDepth = 40;
 
-    // パネルが入っていそうなプロセス名と、ウィンドウ名/クラス名の手がかり
+    // パネルが入っていそうなプロセス名（タイトルでの判定はしない。ブラウザ等を誤って拾うため）
     private static readonly Regex HostProcess = new(@"^(TextInputHost|ShellExperienceHost|SearchHost|StartMenuExperienceHost)$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
-    private static readonly Regex VoiceWords = new(@"voice|dictat|listen|speech|音声|聞き取|聞いて|マイク|入力", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
+    internal static bool IsHostProcess(string name) => HostProcess.IsMatch(name);
 
     /// <summary>診断を書き出して、ファイルのフルパスを返す。watchSeconds が 0 より大きければ、intervalSeconds ごとに続けて記録する。</summary>
     public static string Run(string label, bool raw, int watchSeconds, int intervalSeconds)
@@ -40,6 +41,7 @@ internal static class VoiceTypingDiagnostics
         sb.AppendLine();
 
         Snapshot(sb, raw, full: true);
+        VoiceTypingWin32.Snapshot(sb, raw);
         File.WriteAllText(path, sb.ToString(), new UTF8Encoding(true));
 
         if (watchSeconds > 0)
@@ -47,24 +49,32 @@ internal static class VoiceTypingDiagnostics
             string? last = null;
             var end = DateTime.Now.AddSeconds(watchSeconds);
             var n = 0;
-            while (DateTime.Now < end)
+            File.AppendAllText(path, "\n## 記録の開始（ここからの出入りとフォーカス変化を時刻付きで書く）\n", new UTF8Encoding(true));
+            using (var watcher = new VoiceTypingWin32.EventWatcher(raw))
             {
-                Thread.Sleep(intervalSeconds * 1000);
-                n++;
-                var line = new StringBuilder();
-                line.AppendLine();
-                line.AppendLine($"## 記録 {n}  {DateTime.Now:HH:mm:ss}");
-                var summary = Summary();
-                if (summary == last) line.AppendLine("  （前回と同じ）");
-                else line.Append(summary);
-                last = summary;
-                File.AppendAllText(path, line.ToString(), new UTF8Encoding(true));
+                while (DateTime.Now < end)
+                {
+                    VoiceTypingWin32.Pump(intervalSeconds * 1000);
+                    n++;
+                    var line = new StringBuilder();
+                    line.AppendLine();
+                    line.AppendLine($"## 記録 {n}  {DateTime.Now:HH:mm:ss}");
+                    var events = watcher.Drain();
+                    line.AppendLine(events.Length == 0 ? "  イベント: なし" : "  イベント:");
+                    line.Append(events);
+                    var summary = Summary() + VoiceTypingWin32.CandidateSummary(raw);
+                    if (summary == last) line.AppendLine("  （ウィンドウ・ボタンの状態は前回と同じ）");
+                    else line.Append(summary);
+                    last = summary;
+                    File.AppendAllText(path, line.ToString(), new UTF8Encoding(true));
+                }
             }
             // 最後にもう一度、全体を書く
             var tail = new StringBuilder();
             tail.AppendLine();
             tail.AppendLine("## 終了時点の全体");
             Snapshot(tail, raw, full: true);
+            VoiceTypingWin32.Snapshot(tail, raw);
             File.AppendAllText(path, tail.ToString(), new UTF8Encoding(true));
         }
 
@@ -87,7 +97,7 @@ internal static class VoiceTypingDiagnostics
                 try { proc = Process.GetProcessById(info.ProcessId).ProcessName; } catch { proc = "?"; }
                 var title = info.Name ?? "";
                 var cls = info.ClassName ?? "";
-                var cand = HostProcess.IsMatch(proc) || VoiceWords.IsMatch(title);
+                var cand = IsHostProcess(proc);
                 list.Add(new Win(el, proc, cls, title, info.IsOffscreen, cand));
             }
             catch
@@ -172,7 +182,7 @@ internal static class VoiceTypingDiagnostics
 
     private static string TypeName(ControlType t) => t.ProgrammaticName.Replace("ControlType.", "");
 
-    private static void Dump(AutomationElement el, int depth, bool raw, StringBuilder sb, ref int nodes)
+    internal static void Dump(AutomationElement el, int depth, bool raw, StringBuilder sb, ref int nodes)
     {
         if (nodes >= MaxNodes || depth > MaxDepth) return;
         nodes++;
