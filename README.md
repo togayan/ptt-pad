@@ -93,8 +93,17 @@ VID `0x1209` / PID `0x0001`、usage page `0xFF00` のインターフェース。
 
 ## PC 側の常駐プログラム（PttPad）
 
-> **4 キー版への対応は途中です。** 今の PttPad は、Teams が「話せる」状態の間、**キー4（右端）の LED を点灯**するところまでです。
-> キーを押したことを受け取って Teams のミュートを切り替える処理（Win+Alt+K の送信）は、まだ入っていません。
+キーが押されると PttPad がショートカットを送ります（ボード自体はキー番号を送るだけです）。
+
+| キー（既定） | 押したとき | LED |
+|---|---|---|
+| `TeamsKey`（4・右端） | Win+Alt+K（Teams のミュート切り替え）。ミュート中から話せる状態にするとき、音声入力が開いていれば先に Esc で閉じる | Teams が話せる間、点灯 |
+| `VoiceKey`（3） | Windows の音声入力（Win+H）。閉じている → 開いて聞き取り開始／聞き取り中 → Esc で閉じる／開いたまま止まっている → 再開 | 聞き取り中は点灯、開いたまま止まっている間はゆっくり点滅 |
+
+- 音声入力を始めるとき、Teams が話せる状態なら、先に Win+Alt+K でミュートします。
+- 音声入力が止まったまま開いている状態が `VoiceAutoCloseSeconds`（既定 30 秒）続くと、PttPad が Esc で閉じます。
+- 音声入力の「開いているか」は、TextInputHost の小窓（Win32 のウィンドウ）で見ます。「聞き取り中か」は、小窓のマイクのボタンを UI Automation で読みます。**読めない間は「開いている = 聞き取り中」として動きます**（ランプは開いている間点灯）。
+- Esc はフォーカスのある窓に届くため、音声入力の入力先の窓が前にあることが前提です。効くかどうかは下の「確認診断」で確かめてください。
 
 Teams の通話画面のミュートボタンを UI Automation で読み（約 0.3 秒ごと）、状態をボードの LED に送ります（変化したときと、1 秒ごとの再送）。
 タスクトレイに常駐します（アイコン: 灰 = 通話外、緑 = 解除中、赤 = ミュート中）。
@@ -156,16 +165,28 @@ PttPad.exe --diagnose-voicetyping 名前 --watch 60 --interval 2
 
 候補はプロセス名で決めます（タイトルでは判定しません）。クリップボード履歴などが同じ窓に入っていることがあるので、既定ではボタン以外の名前を伏せています。
 
+### 音声入力の確認診断（Win+H を PttPad から送って効くか）
+
+```
+PttPad.exe --diagnose-voicetyping 名前 --probe
+```
+
+案内に従ってメモ帳を前に出し、Enter を押すたびに、PttPad が **実際に Win+H / Esc を送り**、2 秒後にパネルが開閉したか、マイクのボタン（名前・トグル状態・有効か）が読めたかを記録します。
+閉じている・聞き取り中・止まっている、の 3 状態で読み取りを残します。出力は `diagnose-voicetyping-probe-*.txt` です。
+読めなかったときは、このファイルの内容に合わせて `ptt-pad.json` の `VoiceMicButtonPattern` などを直します。
+
 ### 設定（任意）
 
 `PttPad.exe` と同じフォルダに `ptt-pad.json` を置くと、既定値を上書きできます。
 ボタン名が日本語表示などで合わない場合は、診断の結果を見て `MutedButtonPattern`（「いまミュート中」を示すボタン名の正規表現）と
-`UnmutedButtonPattern` を直します。`TeamsKey` は、Teams の状態を表示するキー（前面から見て左から 1〜4、既定は右端の 4）です。
+`UnmutedButtonPattern` を直します。`TeamsKey` は Teams のキー（前面から見て左から 1〜4、既定は右端の 4）、`VoiceKey` は Win+H（音声入力）のキー（既定 3、0 で使わない。TeamsKey と同じにはできません）です。マイクのボタンを選ぶ正規表現 `VoiceMicButtonPattern` などは `host/Config.cs` を見てください。
 
 ```json
 {
   "PollIntervalMs": 300,
   "TeamsKey": 4,
+  "VoiceKey": 3,
+  "VoiceAutoCloseSeconds": 30,
   "ResendIntervalMs": 1000,
   "MutedButtonPattern": "unmute|ミュート\\s*解除",
   "UnmutedButtonPattern": "mute|ミュート"

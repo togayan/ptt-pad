@@ -187,6 +187,29 @@ internal static class VoiceTypingWin32
         if (n == 0) sb.AppendLine("  候補プロセスのウィンドウなし");
     }
 
+
+    /// <summary>
+    /// 指定プロセスの、表示中（visible かつ cloak されていない）で、クラスが一致し、大きさが上限以内のウィンドウのハンドル。
+    /// 音声入力の小窓（Xaml_WindowedPopupClass、142x82 など）を探すのに使う。
+    /// </summary>
+    public static List<IntPtr> FindShownPopups(string process, string cls, int maxW, int maxH)
+    {
+        var res = new List<IntPtr>();
+        foreach (var h in AllWindows())
+        {
+            GetWindowThreadProcessId(h, out var pid);
+            if (!string.Equals(ProcName(pid), process, StringComparison.OrdinalIgnoreCase)) continue;
+            if (!IsShown(h)) continue;
+            if (!string.Equals(ClassOf(h), cls, StringComparison.Ordinal)) continue;
+            GetWindowRect(h, out var r);
+            var w = r.R - r.L;
+            var ht = r.B - r.T;
+            if (w <= 0 || ht <= 0 || w > maxW || ht > maxH) continue;
+            res.Add(h);
+        }
+        return res;
+    }
+
     private static readonly bool[] KeyPrev = new bool[1];
 
     /// <summary>Enter キーが「今、押された」（離している→押している）かどうか。Enter 以外のキーは見ない。</summary>

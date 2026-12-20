@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Drawing;
 using System.Threading;
@@ -6,7 +7,7 @@ using System.Windows.Forms;
 
 namespace PttPad;
 
-/// <summary>タスクトレイ常駐。バックグラウンドで Teams のミュート状態を読み、変化があれば HID で LED に送る。</summary>
+/// <summary>タスクトレイ常駐。Teams のミュート状態と Windows の音声入力の状態を読んで LED に送り、キーが押されたらショートカットを送る。</summary>
 internal sealed class TrayApp : ApplicationContext
 {
     private readonly Config _cfg;
@@ -48,20 +49,37 @@ internal sealed class TrayApp : ApplicationContext
         _worker.Start();
     }
 
+    private readonly ConcurrentQueue<int> _keys = new();
+    private readonly AutoResetEvent _wake = new(false);
+
     private void Loop()
     {
         var reader = new MuteReader(_cfg);
+        var voice = _cfg.VoiceKey != 0 ? new VoiceReader(_cfg) : null;
         using var hid = new HidLed(_cfg.VendorId, _cfg.ProductId);
+        hid.KeyDown += k => { _keys.Enqueue(k); _wake.Set(); };
 
-        bool? confirmed = null;      // 確定した状態（null = 通話外）
+        bool? confirmed = null;      // Teams: 確定した状態（null = 通話外）
         bool? candidate = null;      // 変化の候補（2 回連続で同じなら確定）
         var candidateCount = 0;
         var initialized = false;     // 最初の状態が確定したか
-        var sentOk = false;          // confirmed を LED に送れたか
+        var sentOk = false;          // LED を送れたか
+        byte[] lastLeds = new byte[4];
         long lastSentTick = 0;       // 最後に送った時刻 (Environment.TickCount64)
         var wasConnected = false;
 
-        while (!_stop.Wait(_cfg.PollIntervalMs))
+        // 音声入力
+        var vs = new VoiceState(false, null, "");
+        long lastOpenTick = 0;       // パネルが開いているのを最後に見た時刻（一瞬の非表示でランプを消さないため）
+        bool? expectListening = null; // キーを押した直後の期待（実際の状態が追いつくまで、ランプはこちらに従う）
+        long expectUntil = 0;
+        long stoppedSince = 0;
+        var autoClosed = false;
+        long lastVoiceAction = 0;
+        string lastVoiceLog = "";
+
+        var handles = new WaitHandle[] { _stop.WaitHandle, _wake };
+        while (WaitHandle.WaitAny(handles, _cfg.PollIntervalMs) != 0)
         {
             try
             {
@@ -80,14 +98,105 @@ internal sealed class TrayApp : ApplicationContext
                 var connected = hid.EnsureOpen();
                 if (connected && !wasConnected) sentOk = false; // つなぎ直したら現在の状態を再送
                 wasConnected = connected;
+                var now = Environment.TickCount64;
+
+                // ---- 音声入力の状態 ----
+                if (voice != null)
+                {
+                    var r = voice.Read();
+                    if (r.PanelOpen) { lastOpenTick = now; vs = r; }
+                    else if (now - lastOpenTick < 1000 && expectListening != false) { /* 一瞬の非表示かもしれないので、直前の状態を保つ */ }
+                    else vs = r;
+                    var desc = $"パネル={(vs.PanelOpen ? "開" : "閉")} 聞き取り={(vs.Listening == null ? "不明" : vs.Listening == true ? "中" : "止まっている")} {vs.Detail}";
+                    if (desc != lastVoiceLog) { Log.Info("音声入力: " + desc); lastVoiceLog = desc; }
+
+                    // 期待に実際が追いついたら期待を外す
+                    if (expectListening != null && vs.EffectiveListening == expectListening) expectListening = null;
+                    if (expectListening != null && now > expectUntil) expectListening = null;
+
+                    // 止まったまま開いている状態が続いたら自動で閉じる
+                    if (vs.StoppedOpen)
+                    {
+                        if (stoppedSince == 0) { stoppedSince = now; autoClosed = false; }
+                        else if (_cfg.VoiceAutoCloseSeconds > 0 && !autoClosed && now - stoppedSince >= _cfg.VoiceAutoCloseSeconds * 1000L)
+                        {
+                            Log.Info("音声入力が止まったまま開いているので、閉じます");
+                            KeySender.Esc();
+                            autoClosed = true;
+                            expectListening = false; expectUntil = now + 2000;
+                        }
+                    }
+                    else { stoppedSince = 0; autoClosed = false; }
+                }
+
+                // ---- キー ----
+                while (_keys.TryDequeue(out var key))
+                {
+                    if (voice != null && key == _cfg.VoiceKey)
+                    {
+                        if (now - lastVoiceAction < 400) continue;
+                        lastVoiceAction = now;
+                        var listeningNow = expectListening ?? vs.EffectiveListening;
+                        if (listeningNow)
+                        {
+                            Log.Info("キー: 音声入力を閉じる (Esc)");
+                            KeySender.Esc();
+                            expectListening = false; expectUntil = now + 2000;
+                            vs = new VoiceState(false, null, "閉じる操作を送った");
+                            lastOpenTick = 0;
+                        }
+                        else
+                        {
+                            // Teams が話せる状態なら、先にミュートする（同時に 2 つへ話しかけない）
+                            if (confirmed == false)
+                            {
+                                Log.Info("キー: 音声入力の前に Teams をミュート (Win+Alt+K)");
+                                KeySender.WinAltK();
+                                Thread.Sleep(300);
+                            }
+                            Log.Info(vs.PanelOpen ? "キー: 音声入力を再開 (Win+H)" : "キー: 音声入力を開く (Win+H)");
+                            KeySender.WinH();
+                            expectListening = true; expectUntil = now + 2000;
+                        }
+                    }
+                    else if (key == _cfg.TeamsKey)
+                    {
+                        // Teams を話せる状態にする（今はミュート中）とき、音声入力のパネルが開いていれば先に閉じる
+                        if (voice != null && confirmed == true && (vs.PanelOpen || expectListening == true))
+                        {
+                            Log.Info("キー: Teams の前に音声入力を閉じる (Esc)");
+                            KeySender.Esc();
+                            expectListening = false; expectUntil = now + 2000;
+                            vs = new VoiceState(false, null, "閉じる操作を送った");
+                            lastOpenTick = 0;
+                            Thread.Sleep(250);
+                        }
+                        Log.Info("キー: Teams のミュート切り替え (Win+Alt+K)");
+                        KeySender.WinAltK();
+                    }
+                    sentOk = false;
+                }
+
+                // ---- LED ----
+                var leds = new byte[4];
+                // Teams: 話せる（ミュート解除中）の間だけ点灯。通話外とミュート中は消灯
+                if (initialized) leds[_cfg.TeamsKey - 1] = confirmed == false ? HidLed.LedOn : HidLed.LedOff;
+                if (voice != null)
+                {
+                    byte v;
+                    if (expectListening != null) v = expectListening == true ? HidLed.LedOn : HidLed.LedOff;
+                    else if (vs.EffectiveListening) v = HidLed.LedOn;
+                    else if (vs.StoppedOpen) v = HidLed.LedSlowBlink;
+                    else v = HidLed.LedOff;
+                    leds[_cfg.VoiceKey - 1] = v;
+                }
 
                 // 状態が変わったとき、再接続したとき、一定時間ごとに送る（ボード側が先に切り替えた LED の答え合わせ）
-                if (connected && initialized &&
-                    (!sentOk || Environment.TickCount64 - lastSentTick >= _cfg.ResendIntervalMs))
+                if (connected && (!sentOk || !leds.AsSpan().SequenceEqual(lastLeds) ||
+                    Environment.TickCount64 - lastSentTick >= _cfg.ResendIntervalMs))
                 {
-                    // 話せる（ミュート解除中）の間だけ点灯。通話外とミュート中は消灯
-                    var code = confirmed == false ? HidLed.LedOn : HidLed.LedOff;
-                    sentOk = hid.Send(_cfg.TeamsKey, code);
+                    sentOk = hid.Send(leds);
+                    lastLeds = leds;
                     lastSentTick = Environment.TickCount64;
                     if (!sentOk) wasConnected = false;
                 }
@@ -100,7 +209,7 @@ internal sealed class TrayApp : ApplicationContext
             }
         }
 
-        try { hid.Send(_cfg.TeamsKey, HidLed.LedOff); } catch { /* 終了時は消灯を試みるだけ */ }
+        try { hid.Send(new byte[4]); } catch { /* 終了時は消灯を試みるだけ */ }
     }
 
     private void Post(bool? state, string text)
