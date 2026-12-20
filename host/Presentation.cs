@@ -16,6 +16,7 @@ internal sealed class Presentation
     // PpSlideShowPointerType
     private const int PointerArrow = 1;
     private const int PointerPen = 2;
+    private const int PointerAutoArrow = 4; // スライドショーの既定（約 3 秒動かさないと矢印が消える）
 
     [DllImport("ole32.dll")]
     private static extern int CLSIDFromProgID([MarshalAs(UnmanagedType.LPWStr)] string progId, out Guid clsid);
@@ -26,6 +27,7 @@ internal sealed class Presentation
     private object? _app;
     private SlideShowState _last;
     private bool _warnedNoLaser;
+    private int? _basePointer; // ペン・レーザーを入れる前の PointerType（切るときに戻す）
 
     /// <summary>今の状態を読む。</summary>
     public SlideShowState Poll()
@@ -36,6 +38,7 @@ internal sealed class Presentation
             if (view == null)
             {
                 _last = default;
+                _basePointer = null;
                 return _last;
             }
             dynamic v = view;
@@ -45,7 +48,9 @@ internal sealed class Presentation
             {
                 if (!_warnedNoLaser) { _warnedNoLaser = true; Log.Info("LaserPointerEnabled を読めません（古い PowerPoint？）"); }
             }
-            var pen = (int)v.PointerType == PointerPen;
+            var type = (int)v.PointerType;
+            var pen = type == PointerPen;
+            if (!laser && !pen) _basePointer = type; // 画面側で変えられても追従する
             _last = new SlideShowState(true, laser, !laser && pen);
         }
         catch (Exception ex)
@@ -66,8 +71,17 @@ internal sealed class Presentation
             if (view == null) return false;
             dynamic v = view;
             var on = (bool)v.LaserPointerEnabled;
-            if (!on) v.PointerType = PointerArrow; // ペンと同時には使えない
-            v.LaserPointerEnabled = !on;
+            if (!on)
+            {
+                RememberBase(v);
+                v.PointerType = PointerArrow; // ペンと同時には使えない
+                v.LaserPointerEnabled = true;
+            }
+            else
+            {
+                v.LaserPointerEnabled = false;
+                v.PointerType = _basePointer ?? PointerAutoArrow; // 入れる前の設定に戻す
+            }
             Log.Info($"レーザーポインター: {(!on ? "オン" : "オフ")}");
             return true;
         }
@@ -90,10 +104,11 @@ internal sealed class Presentation
             var pen = (int)v.PointerType == PointerPen && !(bool)v.LaserPointerEnabled;
             if (pen)
             {
-                v.PointerType = PointerArrow;
+                v.PointerType = _basePointer ?? PointerAutoArrow; // ペンを入れる前の設定に戻す
             }
             else
             {
+                RememberBase(v);
                 try { v.LaserPointerEnabled = false; } catch { /* 読めない版では飛ばす */ }
                 v.PointerType = PointerPen;
             }
@@ -105,6 +120,22 @@ internal sealed class Presentation
             Log.Error("ペンの切り替えに失敗", ex);
             if (!IsBusy(ex)) Drop();
             return false;
+        }
+    }
+
+    /// <summary>ペン・レーザーのどちらでもないときの PointerType を覚える（すでにどちらかなら、覚えている値を保つ）。</summary>
+    private void RememberBase(dynamic v)
+    {
+        try
+        {
+            var laser = false;
+            try { laser = (bool)v.LaserPointerEnabled; } catch { }
+            var type = (int)v.PointerType;
+            if (!laser && type != PointerPen) _basePointer = type;
+        }
+        catch
+        {
+            // 読めなければ、覚えている値（なければ既定）に戻す
         }
     }
 
