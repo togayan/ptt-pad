@@ -54,17 +54,18 @@ internal sealed class TrayApp : ApplicationContext
 
     // 音声入力の小窓の開閉を追う（イベントのフックは、メッセージループのある UI スレッドで作る）
     private readonly VoiceTypingWin32.PanelWatcher? _panelWatcher;
-    private readonly ConcurrentQueue<int> _keys = new();
+    private readonly ConcurrentQueue<(int Key, bool Down)> _keys = new();
     private readonly AutoResetEvent _wake = new(false);
 
     private void Loop()
     {
         var reader = new MuteReader(_cfg);
         var voice = _panelWatcher != null ? new VoiceReader(_cfg, _panelWatcher) : null;
+        var pres = new Presentation();
         using var hid = new HidLed(_cfg.VendorId, _cfg.ProductId);
-        hid.KeyDown += k => { _keys.Enqueue(k); _wake.Set(); };
+        hid.KeyChanged += (k, down) => { _keys.Enqueue((k, down)); _wake.Set(); };
 
-        bool? confirmed = null;      // Teams: 確定した状態（null = 通話外）
+        bool? confirmed = null;      // Teams: 確定した状態（true = ミュート中, false = 話せる, null = 通話外）
         bool? candidate = null;      // 変化の候補（2 回連続で同じなら確定）
         var candidateCount = 0;
         var initialized = false;     // 最初の状態が確定したか
@@ -73,15 +74,110 @@ internal sealed class TrayApp : ApplicationContext
         long lastSentTick = 0;       // 最後に送った時刻 (Environment.TickCount64)
         var wasConnected = false;
 
+        // キー・モード
+        var presentation = false;    // 発表モードか
+        var held = new bool[5];      // いま押されているキー（1〜4）
+        var pttHolding = false;      // Teams: キーを押している間だけ話せる状態（PTT）の最中
+        var locked = false;          // Teams: 固定（キーを離しても話せたまま）
+        bool? teamsExpectMuted = null; // Teams: キーで切り替えた直後の期待（UIA の読み取りが追いつくまで）
+        long teamsExpectUntil = 0;
+        var slide = default(SlideShowState);
+
         // 音声入力
         var vs = new VoiceState(false, null, "");
-        long lastOpenTick = 0;       // パネルが開いているのを最後に見た時刻（一瞬の非表示でランプを消さないため）
+        long lastOpenTick = 0;       // パネルが開いているのを最後に見た時刻
         bool? expectListening = null; // キーを押した直後の期待（実際の状態が追いつくまで、ランプはこちらに従う）
         long expectUntil = 0;
         long stoppedSince = 0;
         var autoClosed = false;
         long lastVoiceAction = 0;
         string lastVoiceLog = "";
+
+        // Teams の状態: キーで切り替えた直後は期待値を優先する
+        bool? EffMuted() => teamsExpectMuted ?? confirmed;
+
+        void SetTeams(bool muted, long now)
+        {
+            KeySender.WinAltK();
+            teamsExpectMuted = muted;
+            teamsExpectUntil = now + 2500;
+        }
+
+        bool VoicePanelUp() => voice != null && (vs.PanelOpen || expectListening == true);
+
+        void CloseVoice(long now)
+        {
+            KeySender.Esc();
+            expectListening = false; expectUntil = now + 2000;
+            vs = new VoiceState(false, null, "閉じる操作を送った");
+            lastOpenTick = 0;
+        }
+
+        void VoiceKeyPressed(long now)
+        {
+            if (voice == null) return;
+            if (now - lastVoiceAction < 400) return;
+            lastVoiceAction = now;
+            var listeningNow = expectListening ?? vs.EffectiveListening;
+            if (listeningNow)
+            {
+                Log.Info("キー: 音声入力を閉じる (Esc)");
+                CloseVoice(now);
+                return;
+            }
+            // Teams が話せる状態なら、先にミュートする（同時に 2 つへ話しかけない）
+            if (EffMuted() == false)
+            {
+                Log.Info("キー: 音声入力の前に Teams をミュート (Win+Alt+K)");
+                SetTeams(true, now);
+                pttHolding = false; locked = false;
+                Thread.Sleep(300);
+            }
+            Log.Info(vs.PanelOpen ? "キー: 音声入力を再開 (Win+H)" : "キー: 音声入力を開く (Win+H)");
+            KeySender.WinH();
+            expectListening = true; expectUntil = now + 2000;
+        }
+
+        void TeamsKeyDown(long now)
+        {
+            var eff = EffMuted();
+            if (eff == true)
+            {
+                // ミュート中: 押している間だけ話せる（PTT）。音声入力が開いていれば先に閉じる
+                if (VoicePanelUp())
+                {
+                    Log.Info("キー: Teams の前に音声入力を閉じる (Esc)");
+                    CloseVoice(now);
+                    Thread.Sleep(250);
+                }
+                Log.Info("キー: Teams を話せる状態にする（押している間）(Win+Alt+K)");
+                SetTeams(false, now);
+                pttHolding = true; locked = false;
+            }
+            else if (eff == false)
+            {
+                // 話せる状態（固定・画面での解除を含む）: ミュートにする。離しても何もしない
+                Log.Info("キー: Teams をミュート (Win+Alt+K)");
+                SetTeams(true, now);
+                pttHolding = false; locked = false;
+            }
+            else
+            {
+                Log.Info("キー: Teams は通話外なので何もしません");
+            }
+        }
+
+        void TeamsKeyUp(long now)
+        {
+            if (!pttHolding) return;
+            pttHolding = false;
+            if (locked) { Log.Info("キー: Teams は固定のまま（話せる状態を保つ）"); return; }
+            if (EffMuted() == false)
+            {
+                Log.Info("キー: 離したので Teams をミュートに戻す (Win+Alt+K)");
+                SetTeams(true, now);
+            }
+        }
 
         var handles = new WaitHandle[] { _stop.WaitHandle, _wake };
         while (WaitHandle.WaitAny(handles, _cfg.PollIntervalMs) != 0)
@@ -101,9 +197,19 @@ internal sealed class TrayApp : ApplicationContext
                 }
 
                 var connected = hid.EnsureOpen();
-                if (connected && !wasConnected) sentOk = false; // つなぎ直したら現在の状態を再送
+                if (connected && !wasConnected)
+                {
+                    sentOk = false; // つなぎ直したら現在の状態を再送
+                    Array.Clear(held);
+                    pttHolding = false;
+                }
                 wasConnected = connected;
                 var now = Environment.TickCount64;
+
+                // 期待に実際が追いついたら期待を外す
+                if (teamsExpectMuted != null && (confirmed == teamsExpectMuted || now > teamsExpectUntil)) teamsExpectMuted = null;
+                // 画面側で話せなくなった（ミュート／通話外）ら、PTT・固定を終える
+                if (EffMuted() != false) { pttHolding = false; locked = false; }
 
                 // ---- 音声入力の状態 ----
                 if (voice != null)
@@ -115,7 +221,6 @@ internal sealed class TrayApp : ApplicationContext
                     var desc = $"パネル={(vs.PanelOpen ? "開" : "閉")} 聞き取り={(vs.Listening == null ? "不明" : vs.Listening == true ? "中" : "止まっている")} {vs.Detail}";
                     if (desc != lastVoiceLog) { Log.Info("音声入力: " + desc); lastVoiceLog = desc; }
 
-                    // 期待に実際が追いついたら期待を外す
                     if (expectListening != null && vs.EffectiveListening == expectListening) expectListening = null;
                     if (expectListening != null && now > expectUntil) expectListening = null;
 
@@ -126,75 +231,76 @@ internal sealed class TrayApp : ApplicationContext
                         else if (_cfg.VoiceAutoCloseSeconds > 0 && !autoClosed && now - stoppedSince >= _cfg.VoiceAutoCloseSeconds * 1000L)
                         {
                             Log.Info("音声入力が止まったまま開いているので、閉じます");
-                            KeySender.Esc();
+                            CloseVoice(now);
                             autoClosed = true;
-                            expectListening = false; expectUntil = now + 2000;
                         }
                     }
                     else { stoppedSince = 0; autoClosed = false; }
                 }
 
+                // ---- 発表モード: PowerPoint のスライドショーの状態 ----
+                if (presentation) slide = pres.Poll();
+                else slide = default;
+
                 // ---- キー ----
-                while (_keys.TryDequeue(out var key))
+                while (_keys.TryDequeue(out var ev))
                 {
-                    if (voice != null && key == _cfg.VoiceKey)
+                    var (key, down) = ev;
+                    now = Environment.TickCount64;
+                    held[key] = down;
+                    if (key == _cfg.TeamsKey)
                     {
-                        if (now - lastVoiceAction < 400) continue;
-                        lastVoiceAction = now;
-                        var listeningNow = expectListening ?? vs.EffectiveListening;
-                        if (listeningNow)
-                        {
-                            Log.Info("キー: 音声入力を閉じる (Esc)");
-                            KeySender.Esc();
-                            expectListening = false; expectUntil = now + 2000;
-                            vs = new VoiceState(false, null, "閉じる操作を送った");
-                            lastOpenTick = 0;
-                        }
-                        else
-                        {
-                            // Teams が話せる状態なら、先にミュートする（同時に 2 つへ話しかけない）
-                            if (confirmed == false)
-                            {
-                                Log.Info("キー: 音声入力の前に Teams をミュート (Win+Alt+K)");
-                                KeySender.WinAltK();
-                                Thread.Sleep(300);
-                            }
-                            Log.Info(vs.PanelOpen ? "キー: 音声入力を再開 (Win+H)" : "キー: 音声入力を開く (Win+H)");
-                            KeySender.WinH();
-                            expectListening = true; expectUntil = now + 2000;
-                        }
+                        if (down) TeamsKeyDown(now); else TeamsKeyUp(now);
                     }
-                    else if (key == _cfg.TeamsKey)
+                    else if (!down)
                     {
-                        // Teams を話せる状態にする（今はミュート中）とき、音声入力のパネルが開いていれば先に閉じる
-                        if (voice != null && confirmed == true && (vs.PanelOpen || expectListening == true))
+                        // 離したときは、Teams 以外は何もしない
+                    }
+                    else if (key == _cfg.ModeKey)
+                    {
+                        presentation = !presentation;
+                        Log.Info(presentation ? "モード: 発表" : "モード: 通常");
+                        slide = presentation ? pres.Poll() : default;
+                    }
+                    else if (key == _cfg.VoiceKey)
+                    {
+                        if (_cfg.TeamsKey != 0 && held[_cfg.TeamsKey] && pttHolding && !locked)
                         {
-                            Log.Info("キー: Teams の前に音声入力を閉じる (Esc)");
-                            KeySender.Esc();
-                            expectListening = false; expectUntil = now + 2000;
-                            vs = new VoiceState(false, null, "閉じる操作を送った");
-                            lastOpenTick = 0;
-                            Thread.Sleep(250);
+                            locked = true;
+                            Log.Info("キー: Teams を固定（離しても話せたまま）");
                         }
-                        Log.Info("キー: Teams のミュート切り替え (Win+Alt+K)");
-                        KeySender.WinAltK();
+                        else if (presentation)
+                        {
+                            if (pres.ToggleLaser()) slide = pres.Poll();
+                        }
+                        else VoiceKeyPressed(now);
+                    }
+                    else if (key == _cfg.PenKey && presentation)
+                    {
+                        if (pres.TogglePen()) slide = pres.Poll();
                     }
                     sentOk = false;
                 }
 
                 // ---- LED ----
                 var leds = new byte[4];
-                // Teams: 話せる（ミュート解除中）の間だけ点灯。通話外とミュート中は消灯
-                if (initialized) leds[_cfg.TeamsKey - 1] = confirmed == false ? HidLed.LedOn : HidLed.LedOff;
-                if (voice != null)
+                if (_cfg.ModeKey != 0) leds[_cfg.ModeKey - 1] = presentation ? HidLed.LedOn : HidLed.LedOff;
+                if (_cfg.TeamsKey != 0 && initialized && EffMuted() == false)
+                {
+                    // キーを押して話している間は点灯、キーを押さずに話せている（画面で解除・固定）間は点滅（開きっぱなしの警告）
+                    leds[_cfg.TeamsKey - 1] = held[_cfg.TeamsKey] ? HidLed.LedOn : HidLed.LedSlowBlink;
+                }
+                if (_cfg.VoiceKey != 0)
                 {
                     byte v;
-                    if (expectListening != null) v = expectListening == true ? HidLed.LedOn : HidLed.LedOff;
+                    if (presentation) v = slide.Laser ? HidLed.LedOn : HidLed.LedOff;
+                    else if (expectListening != null) v = expectListening == true ? HidLed.LedOn : HidLed.LedOff;
                     else if (vs.EffectiveListening) v = HidLed.LedOn;
                     else if (vs.StoppedOpen) v = HidLed.LedSlowBlink;
                     else v = HidLed.LedOff;
                     leds[_cfg.VoiceKey - 1] = v;
                 }
+                if (_cfg.PenKey != 0 && presentation && slide.Pen) leds[_cfg.PenKey - 1] = HidLed.LedOn;
 
                 // 状態が変わったとき、再接続したとき、一定時間ごとに送る（ボード側が先に切り替えた LED の答え合わせ）
                 if (connected && (!sentOk || !leds.AsSpan().SequenceEqual(lastLeds) ||

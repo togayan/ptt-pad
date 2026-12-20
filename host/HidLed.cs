@@ -9,7 +9,7 @@ namespace PttPad;
 /// ptt-pad のベンダー定義 HID インターフェース (usage page 0xFF00) に、
 /// 出力レポート [0x00, キー1 の LED, キー2, キー3, キー4] を送る（4 キー版ファーム用。キーは前面から見て左から 1〜4）。
 /// LED の動作: 0 = 消灯, 1 = 点灯, 2 = ゆっくり点滅, 3 = 速い点滅。
-/// 入力レポートのキー押下も読む（KeyDown）。
+/// 入力レポートのキー押下・解放も読む（KeyChanged）。
 /// 外部ライブラリなしで Windows の HID API を直接呼ぶ。
 /// </summary>
 internal sealed class HidLed : IDisposable
@@ -27,8 +27,8 @@ internal sealed class HidLed : IDisposable
     private readonly object _readGate = new();
     private SafeFileHandle? _readHandle;
 
-    /// <summary>キーが押された（離している→押している）とき、キー番号 1〜4 で呼ばれる。読み取りスレッドから呼ばれる。</summary>
-    public event Action<int>? KeyDown;
+    /// <summary>キーの押下・解放のとき、キー番号 1〜4 と、押されたか (true) で呼ばれる。読み取りスレッドから呼ばれる。</summary>
+    public event Action<int, bool>? KeyChanged;
 
     public HidLed(ushort vid, ushort pid)
     {
@@ -118,6 +118,11 @@ internal sealed class HidLed : IDisposable
         _handle = null;
     }
 
+    private void Raise(int key, bool down)
+    {
+        try { KeyChanged?.Invoke(key, down); } catch (Exception ex) { Log.Error("キー処理でエラー", ex); }
+    }
+
     private void StartReader(string path, int length)
     {
         var gen = Volatile.Read(ref _gen);
@@ -152,11 +157,13 @@ internal sealed class HidLed : IDisposable
                 if (prev >= 0)
                 {
                     var pressed = cur & ~prev;
+                    var released = prev & ~cur;
                     for (var k = 0; k < 4; k++)
-                        if ((pressed & (1 << k)) != 0)
-                        {
-                            try { KeyDown?.Invoke(k + 1); } catch (Exception ex) { Log.Error("キー処理でエラー", ex); }
-                        }
+                    {
+                        var bit = 1 << k;
+                        if ((pressed & bit) != 0) Raise(k + 1, true);
+                        else if ((released & bit) != 0) Raise(k + 1, false);
+                    }
                 }
                 prev = cur; // 最初の 1 回は、押されていた状態を基準にするだけ
             }
