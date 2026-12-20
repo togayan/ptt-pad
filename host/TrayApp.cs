@@ -32,6 +32,7 @@ internal sealed class TrayApp : ApplicationContext
         menu.Items.Add("診断を保存: 解除中", null, (_, _) => RunDiagnose("unmuted"));
         menu.Items.Add("診断を保存: 通話外", null, (_, _) => RunDiagnose("nocall"));
         menu.Items.Add("ログ・診断のフォルダを開く", null, (_, _) => OpenFolder());
+        menu.Items.Add("ファーム書き込みモードにする（BOOTSEL）", null, (_, _) => RunBootsel(_cfg, confirm: true));
         menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add("終了", null, (_, _) => ExitThread());
 
@@ -130,6 +131,28 @@ internal sealed class TrayApp : ApplicationContext
             }
             _ui.Post(_ => _tray.ShowBalloonTip(3000, "ptt-pad", msg, ToolTipIcon.Info), null);
         });
+    }
+
+    /// <summary>ptt-pad を書き込みモード（USB ブートローダー、UF2 ドライブが出る状態）で再起動する。</summary>
+    internal static int RunBootsel(Config cfg, bool confirm)
+    {
+        if (confirm)
+        {
+            var ans = MessageBox.Show(
+                "ptt-pad を書き込みモード（USB ブートローダー）で再起動します。\nRPI-RP2 ドライブが出たら、UF2 をコピーしてください。\n（ptt-pad は、書き込みが終わるまでキーとして使えません）\n\n実行しますか？",
+                "ptt-pad", MessageBoxButtons.YesNo, MessageBoxIcon.Question);
+            if (ans != DialogResult.Yes) return 1;
+        }
+        bool ok;
+        using (var hid = new HidLed(cfg.VendorId, cfg.ProductId))
+        {
+            ok = hid.SendBootsel();
+        }
+        MessageBox.Show(
+            ok ? "命令を送りました。数秒後に RPI-RP2 のドライブが出ます。\n出ないときは、ファームがこの命令に対応していません（BOOTSEL ボタンで入れてください）。"
+               : "ptt-pad が見つからないか、送れませんでした。",
+            "ptt-pad");
+        return ok ? 0 : 1;
     }
 
     private static void OpenFolder()

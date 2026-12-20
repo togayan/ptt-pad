@@ -6,6 +6,8 @@
 //!   変化したときと、1 秒ごとに送る。
 //! - 出力レポート (PC → ボード, 4 バイト): キー1..キー4 の LED の動作
 //!     0 = 消灯, 1 = 点灯, 2 = ゆっくり点滅 (1 Hz), 3 = 速い点滅 (4 Hz)
+//! 書き込みモード命令: 出力レポートが [0xB0, 0x07, 0xF0, 0xA5] のとき、USB ブートローダー（UF2 ドライブ）へ再起動する。
+//!   LED の値は 0..3 なので、0xB0 などを含む普通の LED 指示とは取り違えない（ケースを開けて BOOTSEL を押す代わり）。
 //! PC から最初の出力レポートが来るまでは、押している間そのキーの LED が点く（ハードの確認用）。
 //! 役目（Teams のミュートなど）は PC 側のソフトが決める。ボード上の LED (GP25) は使わない。
 
@@ -63,6 +65,10 @@ static LED_MODE: [AtomicU8; KEY_COUNT] = [
 ];
 /// PC から出力レポートを受け取ったか。false の間は「押している間だけ点灯」（ローカルエコー）。
 static HOST_CONTROL: AtomicBool = AtomicBool::new(false);
+/// 書き込みモード（USB ブートローダー）へ入る命令。LED の値 (0..3) には現れない値の並び。
+const BOOT_COMMAND: [u8; 4] = [0xB0, 0x07, 0xF0, 0xA5];
+/// 書き込みモード命令を受けた。
+static BOOT_REQUEST: AtomicBool = AtomicBool::new(false);
 /// いま押されているキーのビットマスク（デバウンス後）。
 static PRESSED: AtomicU8 = AtomicU8::new(0);
 
@@ -88,6 +94,14 @@ struct LedHandler;
 
 impl RequestHandler for LedHandler {
     fn set_report(&mut self, _id: ReportId, data: &[u8]) -> OutResponse {
+        if data == BOOT_COMMAND {
+            BOOT_REQUEST.store(true, Ordering::Relaxed);
+            return OutResponse::Accepted;
+        }
+        // LED の値は 0..3 だけ。それ以外を含むレポートは無視する（ほかの命令の取り違えを防ぐ）
+        if data.iter().take(KEY_COUNT).any(|&m| m > MODE_BLINK_FAST) {
+            return OutResponse::Accepted;
+        }
         for (i, &mode) in data.iter().take(KEY_COUNT).enumerate() {
             LED_MODE[i].store(mode, Ordering::Relaxed);
         }
@@ -223,6 +237,17 @@ async fn main(_spawner: Spawner) {
             set_led(led, false);
         }
         loop {
+            if BOOT_REQUEST.load(Ordering::Relaxed) {
+                // 全部点灯して、USB の応答が返る時間を置いてから、ブートローダーへ
+                for led in leds.iter_mut() {
+                    set_led(led, true);
+                }
+                Timer::after_millis(200).await;
+                embassy_rp::rom_data::reset_to_usb_boot(0, 0);
+                loop {
+                    Timer::after_millis(1000).await; // ここには戻らない
+                }
+            }
             let now = now_ms();
             let pressed = PRESSED.load(Ordering::Relaxed);
             let host = HOST_CONTROL.load(Ordering::Relaxed);
