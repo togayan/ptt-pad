@@ -8,6 +8,7 @@
     uv run --with hidapi tools/pad_check.py led 2 on     # キー2 の LED を点灯 (on / off / blink / fast)
     uv run --with hidapi tools/pad_check.py led all off  # 全部消灯
     uv run --with hidapi tools/pad_check.py chase        # 順番に点灯を繰り返す (Ctrl+C で終了)
+    uv run --with hidapi tools/pad_check.py bootsel      # 書き込みモード（UF2 ドライブが出る状態）にする。-y で確認なし
 
 pip の場合:  pip install hidapi  のあと  python tools/pad_check.py test
 
@@ -15,6 +16,7 @@ HID の形（ファームの firmware/src/main.rs と同じ）:
     キー番号は、前面から見て左から 1, 2, 3, 4。
     入力 1 バイト: bit0..bit3 = キー1..キー4 が押されている, bit4 = BOOTSEL
     出力 4 バイト: キー1..キー4 の LED  0 = 消灯, 1 = 点灯, 2 = ゆっくり点滅, 3 = 速い点滅
+    書き込みモード命令: 出力が [0xB0, 0x07, 0xF0, 0xA5] のとき、USB ブートローダーへ再起動する
 """
 import argparse
 import sys
@@ -30,6 +32,7 @@ VENDOR_USAGE_PAGE = 0xFF00
 KEY_COUNT = 4
 BOOTSEL_BIT = 4
 MODES = {"off": 0, "on": 1, "blink": 2, "fast": 3}
+BOOT_COMMAND = [0xB0, 0x07, 0xF0, 0xA5]  # ファームの BOOT_COMMAND と同じ
 MODE_NAMES = {v: k for k, v in MODES.items()}
 
 
@@ -195,6 +198,16 @@ def cmd_test(pad, _args):
     print("\nすべて OK です。" if failed == 0 else f"\nNG が {failed} 件あります。配線（LED・スイッチ・GND）を確認してください。")
 
 
+def cmd_bootsel(pad, args):
+    if not args.yes:
+        ans = input("ptt-pad を書き込みモード（USB ブートローダー）で再起動します。RPI-RP2 ドライブが出ます。よろしいですか？ [y/N] ")
+        if ans.strip().lower() not in ("y", "yes"):
+            print("やめました。")
+            return
+    pad.dev.write([0x00] + BOOT_COMMAND)
+    print("命令を送りました。数秒後に RPI-RP2 のドライブが出ます。UF2 をコピーしてください。")
+
+
 def main():
     parser = argparse.ArgumentParser(description="ptt-pad 4 キー版の動作確認ツール")
     sub = parser.add_subparsers(dest="cmd", required=True)
@@ -202,6 +215,8 @@ def main():
     sub.add_parser("watch", help="押した/離したを表示")
     sub.add_parser("echo", help="押している間だけ、そのキーの LED を点ける")
     sub.add_parser("chase", help="LED を順番に点灯")
+    p = sub.add_parser("bootsel", help="書き込みモード（UF2 ドライブが出る状態）で再起動")
+    p.add_argument("-y", "--yes", action="store_true", help="確認しない")
     p = sub.add_parser("led", help="LED を設定")
     p.add_argument("key", help="1〜4 または all")
     p.add_argument("mode", choices=list(MODES))
@@ -209,11 +224,16 @@ def main():
 
     pad = Pad()
     try:
-        {"test": cmd_test, "watch": cmd_watch, "echo": cmd_echo, "chase": cmd_chase, "led": cmd_led}[args.cmd](pad, args)
+        {"test": cmd_test, "watch": cmd_watch, "echo": cmd_echo, "chase": cmd_chase, "led": cmd_led, "bootsel": cmd_bootsel}[args.cmd](pad, args)
     except KeyboardInterrupt:
         print()
     finally:
-        if args.cmd == "led":
+        if args.cmd == "bootsel":
+            try:
+                pad.dev.close()  # 再起動するので、消灯の書き込みはしない
+            except Exception:
+                pass
+        elif args.cmd == "led":
             pad.dev.close()  # led コマンドは消灯せずに終わる
         else:
             pad.close()
