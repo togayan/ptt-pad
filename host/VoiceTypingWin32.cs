@@ -23,6 +23,7 @@ internal static class VoiceTypingWin32
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern int GetClassNameW(IntPtr h, StringBuilder sb, int max);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern int GetWindowTextW(IntPtr h, StringBuilder sb, int max);
     [DllImport("user32.dll")] private static extern bool IsWindowVisible(IntPtr h);
+    [DllImport("user32.dll")] private static extern bool IsWindow(IntPtr h);
     [DllImport("user32.dll")] private static extern bool IsIconic(IntPtr h);
     [DllImport("user32.dll")] private static extern bool GetWindowRect(IntPtr h, out RECT r);
     [DllImport("user32.dll")] private static extern IntPtr GetWindowLongPtrW(IntPtr h, int index);
@@ -126,6 +127,11 @@ internal static class VoiceTypingWin32
         }
         sb.AppendLine($"# 候補プロセスのウィンドウ数: {cands.Count}（隠れた無関係なウィンドウは省略）");
 
+        sb.AppendLine();
+        sb.AppendLine("## 音声入力の小窓（子ウィンドウまで）と、録音デバイスのオーディオセッション");
+        PopupChildren(sb, "TextInputHost", "Xaml_WindowedPopupClass", raw);
+        sb.Append(VoiceAudio.Describe("TextInputHost"));
+
         foreach (var h in cands)
         {
             sb.AppendLine();
@@ -185,6 +191,145 @@ internal static class VoiceTypingWin32
             }
         }
         if (n == 0) sb.AppendLine("  候補プロセスのウィンドウなし");
+        PopupChildren(sb, "TextInputHost", "Xaml_WindowedPopupClass", raw);
+        sb.Append(VoiceAudio.Describe("TextInputHost"));
+    }
+
+
+    private static string ProcNameFresh(uint pid)
+    {
+        try { return Process.GetProcessById((int)pid).ProcessName; } catch { return "?"; }
+    }
+
+    /// <summary>
+    /// 指定プロセスが持つ、指定クラスのウィンドウを、トップレベルの子孫まで含めて探す。
+    /// 音声入力の小窓（Xaml_WindowedPopupClass）は explorer の ApplicationFrameWindow の子なので、EnumWindows だけでは出てこない。
+    /// </summary>
+    public static List<IntPtr> FindWindowsDeep(string process, string cls)
+    {
+        var res = new List<IntPtr>();
+        var pidCache = new Dictionary<uint, bool>();
+        bool Match(IntPtr h)
+        {
+            GetWindowThreadProcessId(h, out var pid);
+            if (!pidCache.TryGetValue(pid, out var ok))
+                pidCache[pid] = ok = string.Equals(ProcNameFresh(pid), process, StringComparison.OrdinalIgnoreCase);
+            return ok && string.Equals(ClassOf(h), cls, StringComparison.Ordinal);
+        }
+        foreach (var top in AllWindows())
+        {
+            if (Match(top)) res.Add(top);
+            EnumChildWindows(top, (c, _) => { if (res.Count < 100 && Match(c)) res.Add(c); return true; }, IntPtr.Zero);
+        }
+        return res;
+    }
+
+    /// <summary>
+    /// 音声入力の小窓（TextInputHost の Xaml_WindowedPopupClass）の cloak 状態を、イベント（CLOAKED / UNCLOAKED / DESTROY）で追う。
+    /// ウィンドウを列挙しても子ウィンドウが取れないため、イベント駆動にしている。
+    /// コンストラクターを呼んだスレッドがメッセージループを回していること（UI スレッド、または Pump を呼ぶスレッド）。
+    /// 起動時にすでに開いていたものは分からないので、「閉じている」とみなす（開閉のイベントで直る）。
+    /// </summary>
+    public sealed class PanelWatcher : IDisposable
+    {
+        private readonly string _process;
+        private readonly string _cls;
+        private readonly object _gate = new();
+        private readonly Dictionary<IntPtr, bool> _cloaked = new(); // true = cloak されている（閉じている）
+        private readonly List<IntPtr> _hooks = new();
+        private readonly WinEventProc _proc; // GC されないよう保持
+
+        public PanelWatcher(string process, string cls)
+        {
+            _process = process;
+            _cls = cls;
+            _proc = OnEvent;
+            foreach (var h in FindWindowsDeep(process, cls)) _cloaked[h] = true;
+            Hook(0x8001, 0x8001); // DESTROY
+            Hook(0x8017, 0x8018); // CLOAKED, UNCLOAKED
+        }
+
+        private void Hook(uint min, uint max)
+        {
+            var h = SetWinEventHook(min, max, IntPtr.Zero, _proc, 0, 0, WINEVENT_OUTOFCONTEXT);
+            if (h != IntPtr.Zero) _hooks.Add(h);
+        }
+
+        private void OnEvent(IntPtr hook, uint evt, IntPtr hwnd, int idObject, int idChild, uint thread, uint time)
+        {
+            try
+            {
+                if (idObject != 0 || hwnd == IntPtr.Zero) return;
+                if (evt == 0x8001)
+                {
+                    lock (_gate) _cloaked.Remove(hwnd);
+                    return;
+                }
+                bool known;
+                lock (_gate) known = _cloaked.ContainsKey(hwnd);
+                if (!known)
+                {
+                    if (!string.Equals(ClassOf(hwnd), _cls, StringComparison.Ordinal)) return;
+                    GetWindowThreadProcessId(hwnd, out var pid);
+                    if (!string.Equals(ProcNameFresh(pid), _process, StringComparison.OrdinalIgnoreCase)) return;
+                }
+                lock (_gate) _cloaked[hwnd] = evt == 0x8017;
+            }
+            catch
+            {
+                // 読めなければ飛ばす
+            }
+        }
+
+        /// <summary>小窓のどれかが cloak されていない（= 音声入力のパネルが開いている）か。</summary>
+        public bool IsOpen
+        {
+            get
+            {
+                lock (_gate)
+                {
+                    List<IntPtr>? dead = null;
+                    var open = false;
+                    foreach (var kv in _cloaked)
+                    {
+                        if (!IsWindow(kv.Key)) { (dead ??= new()).Add(kv.Key); continue; }
+                        if (!kv.Value) open = true;
+                    }
+                    if (dead != null) foreach (var d in dead) _cloaked.Remove(d);
+                    return open;
+                }
+            }
+        }
+
+        /// <summary>診断用: 追っている小窓の一覧。</summary>
+        public string Describe()
+        {
+            var sb = new StringBuilder();
+            lock (_gate)
+            {
+                sb.AppendLine($"  追っている小窓（{_process} / {_cls}）: {_cloaked.Count} 個");
+                foreach (var kv in _cloaked)
+                {
+                    GetWindowRect(kv.Key, out var r);
+                    sb.AppendLine($"    hwnd=0x{kv.Key.ToInt64():X} {(kv.Value ? "cloaked(閉)" : "UNCLOAKED(開)")} size={r.R - r.L}x{r.B - r.T}");
+                }
+            }
+            return sb.ToString();
+        }
+
+        public void Dispose()
+        {
+            foreach (var h in _hooks) UnhookWinEvent(h);
+            _hooks.Clear();
+        }
+    }
+
+    /// <summary>診断用: 子ウィンドウまで含めて、小窓（TextInputHost の Xaml_WindowedPopupClass）を今の cloak 状態つきで書く。</summary>
+    public static void PopupChildren(StringBuilder sb, string process, string cls, bool raw)
+    {
+        var wins = FindWindowsDeep(process, cls);
+        sb.AppendLine($"  小窓（子ウィンドウまで検索。{process} / {cls}）: {wins.Count} 個");
+        foreach (var h in wins) sb.AppendLine("    " + Describe(h, raw));
     }
 
     private static readonly bool[] KeyPrev = new bool[1];

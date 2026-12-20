@@ -1,5 +1,6 @@
 using System;
 using System.Runtime.InteropServices;
+using System.Threading;
 using Microsoft.Win32.SafeHandles;
 
 namespace PttPad;
@@ -8,7 +9,7 @@ namespace PttPad;
 /// ptt-pad のベンダー定義 HID インターフェース (usage page 0xFF00) に、
 /// 出力レポート [0x00, キー1 の LED, キー2, キー3, キー4] を送る（4 キー版ファーム用。キーは前面から見て左から 1〜4）。
 /// LED の動作: 0 = 消灯, 1 = 点灯, 2 = ゆっくり点滅, 3 = 速い点滅。
-/// 今は Teams のミュート状態を、指定した 1 つのキーの LED にだけ反映する（他のキーは消灯）。
+/// 入力レポートのキー押下も読む（KeyDown）。
 /// 外部ライブラリなしで Windows の HID API を直接呼ぶ。
 /// </summary>
 internal sealed class HidLed : IDisposable
@@ -19,6 +20,15 @@ internal sealed class HidLed : IDisposable
     private readonly ushort _pid;
     private SafeFileHandle? _handle;
     private int _outputLength;
+    private int _inputLength;
+    private string? _path;
+    private int _gen;                    // 接続のたびに増やす（古い読み取りスレッドを止める）
+    private volatile bool _readerDead;   // 読み取りスレッドが終わった（再接続が必要）
+    private readonly object _readGate = new();
+    private SafeFileHandle? _readHandle;
+
+    /// <summary>キーが押された（離している→押している）とき、キー番号 1〜4 で呼ばれる。読み取りスレッドから呼ばれる。</summary>
+    public event Action<int>? KeyDown;
 
     public HidLed(ushort vid, ushort pid)
     {
@@ -31,6 +41,7 @@ internal sealed class HidLed : IDisposable
     /// <summary>未接続なら探して開く。開けたら true。</summary>
     public bool EnsureOpen()
     {
+        if (IsOpen && _readerDead) Close(); // 入力が読めなくなっていたらつなぎ直す
         if (IsOpen) return true;
         try
         {
@@ -46,13 +57,24 @@ internal sealed class HidLed : IDisposable
     public const byte LedOff = 0;
     public const byte LedOn = 1;
 
-    /// <summary>指定したキー (1〜4) の LED の動作を送る（他のキーは消灯）。失敗したらハンドルを閉じて false（次回また探す）。</summary>
+    public const byte LedSlowBlink = 2;
+    public const byte LedFastBlink = 3;
+
+    /// <summary>指定したキー (1〜4) の LED の動作を送る（他のキーは消灯）。</summary>
     public bool Send(int key, byte led)
+    {
+        var leds = new byte[4];
+        leds[Math.Clamp(key, 1, 4) - 1] = led;
+        return Send(leds);
+    }
+
+    /// <summary>キー 1〜4 の LED の動作をまとめて送る。失敗したらハンドルを閉じて false（次回また探す）。</summary>
+    public bool Send(byte[] leds)
     {
         if (!EnsureOpen()) return false;
         var buf = new byte[Math.Max(_outputLength, 5)];
         buf[0] = 0x00; // レポート ID なし
-        buf[Math.Clamp(key, 1, 4)] = led;
+        for (var i = 0; i < 4 && i < leds.Length; i++) buf[1 + i] = leds[i];
         if (!WriteFile(_handle!, buf, (uint)buf.Length, out _, IntPtr.Zero))
         {
             Log.Info($"HID 書き込み失敗 (Win32 エラー {Marshal.GetLastWin32Error()})。再接続を待ちます");
@@ -83,8 +105,75 @@ internal sealed class HidLed : IDisposable
 
     public void Close()
     {
+        Interlocked.Increment(ref _gen);
+        lock (_readGate)
+        {
+            // 読み取り待ちを中断する（ハンドルを閉じるのは読み取りスレッド側）
+            if (_readHandle is { IsInvalid: false, IsClosed: false })
+            {
+                try { CancelIoEx(_readHandle.DangerousGetHandle(), IntPtr.Zero); } catch { }
+            }
+        }
         _handle?.Dispose();
         _handle = null;
+    }
+
+    private void StartReader(string path, int length)
+    {
+        var gen = Volatile.Read(ref _gen);
+        _readerDead = false;
+        var t = new Thread(() => ReadLoop(path, length, gen)) { IsBackground = true, Name = "ptt-pad-hid-read" };
+        t.Start();
+    }
+
+    /// <summary>入力レポート（byte 1 の bit0〜3 = キー 1〜4 の押下）を読み続ける。書き込み用とは別のハンドルを使う（同期ハンドルは読み書きが互いに待つため）。</summary>
+    private void ReadLoop(string path, int length, int gen)
+    {
+        SafeFileHandle? h = null;
+        try
+        {
+            h = CreateFile(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, IntPtr.Zero, OPEN_EXISTING, 0, IntPtr.Zero);
+            if (h.IsInvalid)
+            {
+                Log.Info($"入力用に開けません (Win32 エラー {Marshal.GetLastWin32Error()})");
+                return;
+            }
+            lock (_readGate)
+            {
+                if (gen != Volatile.Read(ref _gen)) return;
+                _readHandle = h;
+            }
+            var buf = new byte[Math.Max(length, 2)];
+            var prev = -1;
+            while (gen == Volatile.Read(ref _gen))
+            {
+                if (!ReadFile(h, buf, (uint)buf.Length, out var n, IntPtr.Zero) || n < 2) break;
+                var cur = buf[1] & 0x0F;
+                if (prev >= 0)
+                {
+                    var pressed = cur & ~prev;
+                    for (var k = 0; k < 4; k++)
+                        if ((pressed & (1 << k)) != 0)
+                        {
+                            try { KeyDown?.Invoke(k + 1); } catch (Exception ex) { Log.Error("キー処理でエラー", ex); }
+                        }
+                }
+                prev = cur; // 最初の 1 回は、押されていた状態を基準にするだけ
+            }
+        }
+        catch (Exception ex)
+        {
+            Log.Error("入力の読み取りでエラー", ex);
+        }
+        finally
+        {
+            lock (_readGate)
+            {
+                if (ReferenceEquals(_readHandle, h)) _readHandle = null;
+                h?.Dispose();
+            }
+            if (gen == Volatile.Read(ref _gen)) _readerDead = true;
+        }
     }
 
     public void Dispose() => Close();
@@ -134,7 +223,10 @@ internal sealed class HidLed : IDisposable
 
                 _handle = h;
                 _outputLength = caps.OutputReportByteLength;
-                Log.Info($"ptt-pad に接続しました (出力レポート長 {_outputLength})");
+                _inputLength = caps.InputReportByteLength;
+                _path = path;
+                Log.Info($"ptt-pad に接続しました (出力レポート長 {_outputLength}, 入力レポート長 {_inputLength})");
+                StartReader(path, _inputLength);
                 return true;
             }
         }
@@ -246,4 +338,10 @@ internal sealed class HidLed : IDisposable
 
     [DllImport("kernel32.dll", SetLastError = true)]
     private static extern bool WriteFile(SafeFileHandle h, byte[] buffer, uint count, out uint written, IntPtr overlapped);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool ReadFile(SafeFileHandle h, byte[] buffer, uint count, out uint read, IntPtr overlapped);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool CancelIoEx(IntPtr h, IntPtr overlapped);
 }

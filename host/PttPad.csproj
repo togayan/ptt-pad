@@ -22,4 +22,9 @@
     <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
   </PropertyGroup>
 
+  <ItemGroup>
+    <!-- 音声入力が聞き取り中かを、WASAPI のオーディオセッションの状態で読む（バージョンは固定） -->
+    <PackageReference Include="NAudio.Wasapi" Version="2.2.1" />
+  </ItemGroup>
+
 </Project>

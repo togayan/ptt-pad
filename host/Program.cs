@@ -11,7 +11,7 @@ internal static class Program
     ///   PttPad.exe                      タスクトレイに常駐して動く
     ///   PttPad.exe --bootsel [--yes]    ptt-pad を書き込みモード（UF2 ドライブが出る状態）で再起動する
     ///   PttPad.exe --diagnose [ラベル]  診断ファイルを 1 回書き出して終了（--raw で名前を全部出す）
-    ///   PttPad.exe --diagnose-voicetyping [ラベル] [--guided | --watch 秒数] [--interval 秒] [--raw]
+    ///   PttPad.exe --diagnose-voicetyping [ラベル] [--probe | --guided | --watch 秒数] [--interval 秒] [--raw]
     ///                                   Windows の音声入力（Win+H）パネルの診断（読むだけ）
     /// </summary>
     [STAThread]
@@ -71,7 +71,8 @@ internal static class Program
         var label = i + 1 < args.Length && !args[i + 1].StartsWith("--") ? args[i + 1] : "";
         var raw = Array.IndexOf(args, "--raw") >= 0;
         var guided = Array.IndexOf(args, "--guided") >= 0;
-        if (guided) ApplicationConfiguration.Initialize();
+        var probe = Array.IndexOf(args, "--probe") >= 0;
+        if (guided || probe) ApplicationConfiguration.Initialize();
         var watch = IntArg(args, "--watch", 0, 0, 600);
         var interval = IntArg(args, "--interval", 2, 1, 60);
 
@@ -79,7 +80,7 @@ internal static class Program
         Exception? error = null;
         var t = new Thread(() =>
         {
-            try { path = guided ? VoiceTypingDiagnostics.RunGuided(label, raw) : VoiceTypingDiagnostics.Run(label, raw, watch, interval); }
+            try { path = probe ? VoiceTypingDiagnostics.RunProbe(label, raw) : guided ? VoiceTypingDiagnostics.RunGuided(label, raw) : VoiceTypingDiagnostics.Run(label, raw, watch, interval); }
             catch (Exception ex) { error = ex; }
         });
         t.SetApartmentState(ApartmentState.MTA);
