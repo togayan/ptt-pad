@@ -44,18 +44,22 @@ internal sealed class TrayApp : ApplicationContext
             Visible = true,
         };
 
+        if (_cfg.VoiceKey != 0) _panelWatcher = new VoiceTypingWin32.PanelWatcher(_cfg.VoiceHostProcess, _cfg.VoiceWindowClass);
+
         _worker = new Thread(Loop) { IsBackground = true, Name = "ptt-pad-poll" };
         _worker.SetApartmentState(ApartmentState.MTA);
         _worker.Start();
     }
 
+    // 音声入力の小窓の開閉を追う（イベントのフックは、メッセージループのある UI スレッドで作る）
+    private readonly VoiceTypingWin32.PanelWatcher? _panelWatcher;
     private readonly ConcurrentQueue<int> _keys = new();
     private readonly AutoResetEvent _wake = new(false);
 
     private void Loop()
     {
         var reader = new MuteReader(_cfg);
-        var voice = _cfg.VoiceKey != 0 ? new VoiceReader(_cfg) : null;
+        var voice = _panelWatcher != null ? new VoiceReader(_cfg, _panelWatcher) : null;
         using var hid = new HidLed(_cfg.VendorId, _cfg.ProductId);
         hid.KeyDown += k => { _keys.Enqueue(k); _wake.Set(); };
 
@@ -258,6 +262,7 @@ internal sealed class TrayApp : ApplicationContext
     {
         _stop.Set();
         _worker.Join(2000);
+        _panelWatcher?.Dispose();
         _tray.Visible = false;
         _tray.Dispose();
         base.ExitThreadCore();
