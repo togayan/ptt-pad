@@ -194,7 +194,7 @@ internal static class VoiceTypingDiagnostics
         new("メモ帳を前に出す", "メモ帳（など文字を入れられる窓）を前に出して、文字を入れる場所をクリックしてください。パネルは閉じた状態で。\nEnter で、閉じた状態を記録します。", ""),
         new("PttPad が Win+H を送る", "Enter を押すと、PttPad が Win+H を送ります（開いて聞き取りが始まるはず）。\nEnter のあと 2 秒待ってから状態を記録します。", "winh"),
         new("目で確認: 聞き取り中", "パネルが開いて、マイクが青（聞き取り中）か目で確認してください。\n（開いていなければそのまま Enter。「開かなかった」と記録されます）", ""),
-        new("PttPad が Win+H をもう一度送る", "Enter を押すと、もう一度 Win+H を送ります（マイクが灰色になり、止まるはず）。", "winh"),
+        new("PttPad が Win+H をもう一度送る", "Enter を押すと、もう一度 Win+H を送ります（マイクが灰色（止まっている）になるはず）。", "winh"),
         new("目で確認: 止まっている", "マイクが薄い灰色（止まっている）か確認してください。パネル自体は開いたままのはず。", ""),
         new("PttPad が Win+H をもう一度送る", "Enter を押すと、Win+H を送ります（聞き取りが再開するはず）。", "winh"),
         new("PttPad が Esc を送る", "Enter を押すと、PttPad が Esc を送ります（パネルが閉じるはず。閉じなければ Esc が効かないということです）。", "esc"),
@@ -202,7 +202,7 @@ internal static class VoiceTypingDiagnostics
     };
 
     /// <summary>
-    /// 確認用の診断: 3 つの状態（閉じている・聞き取り中・止まっている）でマイクのボタンを読めるかと、
+    /// 確認用の診断: 3 つの状態（閉じている・聞き取り中・止まっている）で、小窓の cloak（開閉）と TextInputHost のオーディオセッション（聞き取り中か）を読めるかと、
     /// PttPad から SendInput で送った Win+H / Esc が実際に効くかを、手順ごとに記録する。
     /// </summary>
     public static string RunProbe(string label, bool raw)
@@ -212,7 +212,8 @@ internal static class VoiceTypingDiagnostics
         var path = Path.Combine(Log.Dir, $"diagnose-voicetyping-probe-{DateTime.Now:yyyyMMdd-HHmmss}{(safeLabel.Length > 0 ? "-" + safeLabel : "")}.txt");
         var utf8 = new UTF8Encoding(true);
         var cfg = Config.Load();
-        var reader = new VoiceReader(cfg);
+        using var panelWatcher = new VoiceTypingWin32.PanelWatcher(cfg.VoiceHostProcess, cfg.VoiceWindowClass);
+        var reader = new VoiceReader(cfg, panelWatcher);
 
         var sb = new StringBuilder();
         sb.AppendLine("# ptt-pad 音声入力（Win+H）確認診断");
@@ -220,7 +221,7 @@ internal static class VoiceTypingDiagnostics
         sb.AppendLine($"# ラベル: {label}");
         sb.AppendLine($"# 名前の出力: {(raw ? "すべて (raw)" : "ボタン類のみ（他は文字数だけ）")}");
         sb.AppendLine($"# OS: {Environment.OSVersion.Version}  .NET: {Environment.Version}");
-        sb.AppendLine("# 見るもの: (1) 3 状態でマイクのボタンが読めるか (2) PttPad から送った Win+H / Esc が効くか");
+        sb.AppendLine("# 見るもの: (1) 3 状態で、小窓の cloak（開閉）と TextInputHost のオーディオセッション（聞き取り中か）が読めるか (2) PttPad から送った Win+H / Esc が効くか");
         sb.AppendLine("# 注意: PttPad が Win+H / Esc を実際に送ります。Enter キーが押されたかどうかも見ます。");
         sb.AppendLine();
         File.WriteAllText(path, sb.ToString(), utf8);
@@ -280,7 +281,7 @@ internal static class VoiceTypingDiagnostics
                 }
                 var ev2 = watcher.Drain();
                 if (ev2.Length > 0) mark.Append(ev2);
-                mark.AppendLine("  マイクのボタンの読み取り:");
+                mark.AppendLine("  開閉と聞き取りの読み取り:");
                 mark.Append(reader.Describe());
                 mark.AppendLine("  候補ウィンドウの状態:");
                 VoiceTypingWin32.PanelState(mark, raw);

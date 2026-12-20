@@ -1,8 +1,5 @@
 using System;
-using System.Collections.Generic;
 using System.Text;
-using System.Text.RegularExpressions;
-using System.Windows.Automation;
 
 namespace PttPad;
 
@@ -18,104 +15,37 @@ internal readonly record struct VoiceState(bool PanelOpen, bool? Listening, stri
 
 /// <summary>
 /// 音声入力パネルの状態を読む。
-/// 開いているか: TextInputHost の小窓（Xaml_WindowedPopupClass で小さいもの）が表示中か（Win32）。
-/// 聞き取り中か: その小窓の中のマイクのボタンを UI Automation で読む（トグル状態 → 名前、の順で判断）。読めなければ null。
-/// UIA を使うので MTA のスレッドから呼ぶこと。
+/// 開いているか: TextInputHost の小窓（Xaml_WindowedPopupClass）が cloak されていないか（イベントで追う PanelWatcher）。
+/// 聞き取り中か: 既定の録音デバイスで、TextInputHost のオーディオセッションが Active か（WASAPI）。
+/// マイクのボタンは UI Automation では読めなかったので使わない。
 /// </summary>
 internal sealed class VoiceReader
 {
     private readonly Config _cfg;
-    private readonly Regex _mic;
-    private readonly Regex _exclude;
-    private readonly Regex _listening;
-    private readonly Regex _stopped;
+    private readonly VoiceTypingWin32.PanelWatcher _watcher;
 
-    public VoiceReader(Config cfg)
+    public VoiceReader(Config cfg, VoiceTypingWin32.PanelWatcher watcher)
     {
         _cfg = cfg;
-        const RegexOptions o = RegexOptions.IgnoreCase | RegexOptions.CultureInvariant;
-        _mic = new Regex(cfg.VoiceMicButtonPattern, o);
-        _exclude = new Regex(cfg.VoiceMicExcludePattern, o);
-        _listening = new Regex(cfg.VoiceListeningPattern, o);
-        _stopped = new Regex(cfg.VoiceStoppedPattern, o);
+        _watcher = watcher;
     }
 
     public VoiceState Read()
     {
-        var wins = VoiceTypingWin32.FindShownPopups(_cfg.VoiceHostProcess, _cfg.VoiceWindowClass, _cfg.VoiceWindowMaxWidth, _cfg.VoiceWindowMaxHeight);
-        if (wins.Count == 0) return new VoiceState(false, null, "パネルなし");
-
-        foreach (var h in wins)
-        {
-            try
-            {
-                var buttons = AutomationElement.FromHandle(h).FindAll(TreeScope.Descendants,
-                    new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Button));
-                foreach (AutomationElement b in buttons)
-                {
-                    var info = b.Current;
-                    var name = info.Name ?? "";
-                    if (name.Length == 0 || _exclude.IsMatch(name) || !_mic.IsMatch(name)) continue;
-                    bool? listening = null;
-                    var how = "";
-                    if (b.TryGetCurrentPattern(TogglePattern.Pattern, out var tp))
-                    {
-                        var st = ((TogglePattern)tp).Current.ToggleState;
-                        if (st == ToggleState.On) { listening = true; how = "toggle=On"; }
-                        else if (st == ToggleState.Off) { listening = false; how = "toggle=Off"; }
-                    }
-                    if (listening == null)
-                    {
-                        if (_stopped.IsMatch(name)) { listening = false; how = "名前(止まっている)"; }
-                        else if (_listening.IsMatch(name)) { listening = true; how = "名前(聞き取り中)"; }
-                    }
-                    if (listening == null && !info.IsEnabled) { listening = false; how = "無効"; }
-                    return new VoiceState(true, listening, $"マイク「{Trunc(name, 30)}」 {how}");
-                }
-            }
-            catch
-            {
-                // 読めなければ次へ
-            }
-        }
-        return new VoiceState(true, null, "パネルあり（マイクのボタンが読めない）");
+        var listening = VoiceAudio.Read(_cfg.VoiceHostProcess, out var audio);
+        var open = _watcher.IsOpen || listening == true; // 聞き取り中なら、イベントを取り逃していても開いている
+        if (!open) return new VoiceState(false, null, "パネルなし");
+        return new VoiceState(true, listening, audio);
     }
 
-    /// <summary>診断用: 小窓の中のボタンを全部（名前・AutomationId・トグル・有効か）書く。</summary>
+    /// <summary>診断用: 小窓の cloak 状態、オーディオセッション、判定結果。</summary>
     public string Describe()
     {
         var sb = new StringBuilder();
-        var wins = VoiceTypingWin32.FindShownPopups(_cfg.VoiceHostProcess, _cfg.VoiceWindowClass, _cfg.VoiceWindowMaxWidth, _cfg.VoiceWindowMaxHeight);
-        sb.AppendLine($"  小窓（{_cfg.VoiceHostProcess} / {_cfg.VoiceWindowClass} / {_cfg.VoiceWindowMaxWidth}x{_cfg.VoiceWindowMaxHeight} 以下で表示中）: {wins.Count} 個");
-        foreach (var h in wins)
-        {
-            try
-            {
-                var els = AutomationElement.FromHandle(h).FindAll(TreeScope.Descendants, Condition.TrueCondition);
-                var n = 0;
-                foreach (AutomationElement e in els)
-                {
-                    if (n++ >= 80) { sb.AppendLine("    …（省略）"); break; }
-                    var i = e.Current;
-                    var type = i.ControlType.ProgrammaticName.Replace("ControlType.", "");
-                    var line = $"    {type} name=\"{Trunc(i.Name ?? "", 60)}\" id=\"{Trunc(i.AutomationId ?? "", 40)}\" class=\"{Trunc(i.ClassName ?? "", 40)}\" {(i.IsEnabled ? "enabled" : "disabled")}";
-                    if (e.TryGetCurrentPattern(TogglePattern.Pattern, out var tp)) line += $" toggle={((TogglePattern)tp).Current.ToggleState}";
-                    sb.AppendLine(line);
-                }
-            }
-            catch (Exception ex)
-            {
-                sb.AppendLine($"    読み取り失敗: {ex.GetType().Name}");
-            }
-        }
+        sb.Append(_watcher.Describe());
+        sb.Append(VoiceAudio.Describe(_cfg.VoiceHostProcess));
         var st = Read();
         sb.AppendLine($"  判定: パネル={(st.PanelOpen ? "開" : "閉")} 聞き取り={(st.Listening == null ? "不明" : st.Listening == true ? "中" : "止まっている")}  {st.Detail}");
         return sb.ToString();
-    }
-
-    private static string Trunc(string s, int max)
-    {
-        s = s.Replace("\r", " ").Replace("\n", " ");
-        return s.Length <= max ? s : s.Substring(0, max) + "…";
     }
 }

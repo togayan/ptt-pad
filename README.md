@@ -102,7 +102,9 @@ VID `0x1209` / PID `0x0001`、usage page `0xFF00` のインターフェース。
 
 - 音声入力を始めるとき、Teams が話せる状態なら、先に Win+Alt+K でミュートします。
 - 音声入力が止まったまま開いている状態が `VoiceAutoCloseSeconds`（既定 30 秒）続くと、PttPad が Esc で閉じます。
-- 音声入力の「開いているか」は、TextInputHost の小窓（Win32 のウィンドウ）で見ます。「聞き取り中か」は、小窓のマイクのボタンを UI Automation で読みます。**読めない間は「開いている = 聞き取り中」として動きます**（ランプは開いている間点灯）。
+- 音声入力の「開いているか」は、TextInputHost の小窓（Xaml_WindowedPopupClass。142x82 と 307x519 の 2 つ、explorer の子ウィンドウ）の **cloak / uncloak のイベント**（SetWinEventHook）で見ます。ウィンドウの列挙では子ウィンドウが取れないためです。PttPad の起動時にすでに開いていた場合は、「閉じている」とみなします（次の開閉で直ります）。
+- 「聞き取り中か」は、既定の録音デバイスで **TextInputHost のオーディオセッションが Active か**（WASAPI）で見ます。Active = 聞き取り中（マイクが青）、Inactive = 止まっている（マイクが灰色）または閉じている。マイクのボタンは UI Automation では読めませんでした。
+- 録音デバイスが読めないときは、「開いている = 聞き取り中」として動きます（ランプは開いている間点灯）。
 - Esc はフォーカスのある窓に届くため、音声入力の入力先の窓が前にあることが前提です。効くかどうかは下の「確認診断」で確かめてください。
 
 Teams の通話画面のミュートボタンを UI Automation で読み（約 0.3 秒ごと）、状態をボードの LED に送ります（変化したときと、1 秒ごとの再送）。
@@ -171,15 +173,15 @@ PttPad.exe --diagnose-voicetyping 名前 --watch 60 --interval 2
 PttPad.exe --diagnose-voicetyping 名前 --probe
 ```
 
-案内に従ってメモ帳を前に出し、Enter を押すたびに、PttPad が **実際に Win+H / Esc を送り**、2 秒後にパネルが開閉したか、マイクのボタン（名前・トグル状態・有効か）が読めたかを記録します。
-閉じている・聞き取り中・止まっている、の 3 状態で読み取りを残します。出力は `diagnose-voicetyping-probe-*.txt` です。
-読めなかったときは、このファイルの内容に合わせて `ptt-pad.json` の `VoiceMicButtonPattern` などを直します。
+案内に従ってメモ帳を前に出し、Enter を押すたびに、PttPad が **実際に Win+H / Esc を送り**、2 秒後にパネルが開閉したか、小窓の cloak 状態とオーディオセッションが読めたかを記録します。
+閉じている・聞き取り中（マイクが青）・止まっている（マイクが灰色）の 3 状態で読み取りを残します。出力は `diagnose-voicetyping-probe-*.txt` です。
+小窓の cloak 状態（開閉）と、録音デバイスのオーディオセッション（TextInputHost が Active か）を、3 状態で残します。
 
 ### 設定（任意）
 
 `PttPad.exe` と同じフォルダに `ptt-pad.json` を置くと、既定値を上書きできます。
 ボタン名が日本語表示などで合わない場合は、診断の結果を見て `MutedButtonPattern`（「いまミュート中」を示すボタン名の正規表現）と
-`UnmutedButtonPattern` を直します。`TeamsKey` は Teams のキー（前面から見て左から 1〜4、既定は右端の 4）、`VoiceKey` は Win+H（音声入力）のキー（既定 3、0 で使わない。TeamsKey と同じにはできません）です。マイクのボタンを選ぶ正規表現 `VoiceMicButtonPattern` などは `host/Config.cs` を見てください。
+`UnmutedButtonPattern` を直します。`TeamsKey` は Teams のキー（前面から見て左から 1〜4、既定は右端の 4）、`VoiceKey` は Win+H（音声入力）のキー（既定 3、0 で使わない。TeamsKey と同じにはできません）です。音声入力の小窓のプロセス名・クラス名（`VoiceHostProcess`、`VoiceWindowClass`）は `host/Config.cs` を見てください。
 
 ```json
 {
