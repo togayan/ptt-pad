@@ -1,6 +1,7 @@
 using System;
 using System.IO;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 
 namespace PttPad;
 
@@ -28,25 +29,98 @@ internal sealed class Config
     /// <summary>候補から外す語（全員をミュート、通知のミュート、など別機能のボタン）。</summary>
     public string ExcludePattern { get; set; } = @"mute all|everyone|participants|notification|speaker|camera|video|全員|参加者|通知|スピーカー|カメラ|ビデオ";
 
-    // ---- キーの役目（1〜4。前面から見て左から数える。0 = 使わない。同じキーを 2 つの役目には使えない） ----
-
-    /// <summary>モード切替（通常 ⇔ 発表）のキー。発表モードの間、ランプが点灯する。既定は 1。</summary>
-    public int ModeKey { get; set; } = 1;
+    // ---- キーの役目 ----
 
     /// <summary>
-    /// Teams のマイクのキー（両モード共通）。既定は 2。
-    /// ミュート中に押す = 押している間だけ話せる／話せる状態で押す = ミュート／押したまま VoiceKey のキーを押す = 固定（離しても話せたまま）。
+    /// キー 1〜4（前面から見て左から）の役目。"mode" = モード切替（通常 ⇔ 発表）、"teams" = Teams のマイク、
+    /// "voice" = 音声入力 Win+H（発表モードではレーザー）、"pen" = ペン（発表モード）、"none" = 何もしない。
+    /// 同じ役目を 2 つのキーには付けられない（重なったら後ろのキーを "none" にする）。
     /// </summary>
-    public int TeamsKey { get; set; } = 2;
+    public string[] KeyRoles { get; set; } = { "mode", "teams", "voice", "pen" };
 
     /// <summary>
-    /// 通常モードでは Win+H（Windows の音声入力）、発表モードではレーザーポインターのキー。既定は 3。
-    /// 音声入力のランプは「聞き取り中なら点灯」、キーはその逆（開く／閉じる／再開）。
+    /// Teams の「固定」（Teams のキーを押したまま、このキーを押すと、離しても話せたまま）に使うキー。
+    /// "right" = Teams のキーの右隣、"left" = 左隣、"none" = 固定しない。隣のキーに限る。
     /// </summary>
-    public int VoiceKey { get; set; } = 3;
+    public string TeamsLockKey { get; set; } = "right";
 
-    /// <summary>発表モードでペン ⇔ 矢印のキー（通常モードでは何もしない）。既定は 4。</summary>
-    public int PenKey { get; set; } = 4;
+    public static readonly string[] RoleIds = { "none", "mode", "teams", "voice", "pen" };
+
+    private int RoleKey(string role)
+    {
+        for (var i = 0; i < KeyRoles.Length && i < 4; i++)
+            if (KeyRoles[i] == role) return i + 1;
+        return 0;
+    }
+
+    [JsonIgnore] public int ModeKey => RoleKey("mode");
+    [JsonIgnore] public int TeamsKey => RoleKey("teams");
+    [JsonIgnore] public int VoiceKey => RoleKey("voice");
+    [JsonIgnore] public int PenKey => RoleKey("pen");
+
+    /// <summary>固定に使うキー (1〜4)。無ければ 0。</summary>
+    [JsonIgnore]
+    public int LockKey
+    {
+        get
+        {
+            var t = TeamsKey;
+            if (t == 0) return 0;
+            var k = TeamsLockKey == "right" ? t + 1 : TeamsLockKey == "left" ? t - 1 : 0;
+            return k is >= 1 and <= 4 ? k : 0;
+        }
+    }
+
+    /// <summary>値を正しい範囲に直す（キーの役目の長さ・重なり、固定の指定）。</summary>
+    public void Normalize()
+    {
+        var roles = new string[4];
+        for (var i = 0; i < 4; i++)
+        {
+            var r = i < (KeyRoles?.Length ?? 0) ? (KeyRoles![i] ?? "none").Trim().ToLowerInvariant() : "none";
+            roles[i] = Array.IndexOf(RoleIds, r) >= 0 ? r : "none";
+        }
+        for (var i = 0; i < 4; i++)
+            for (var j = i + 1; j < 4; j++)
+                if (roles[i] != "none" && roles[i] == roles[j]) roles[j] = "none";
+        KeyRoles = roles;
+        var side = (TeamsLockKey ?? "right").Trim().ToLowerInvariant();
+        TeamsLockKey = side is "right" or "left" or "none" ? side : "right";
+        if (PollIntervalMs < 100) PollIntervalMs = 100;
+        if (VoiceAutoCloseSeconds < 0) VoiceAutoCloseSeconds = 0;
+        if (ResendIntervalMs < 200) ResendIntervalMs = 200;
+    }
+
+    private static string FilePath => Path.Combine(AppContext.BaseDirectory, "ptt-pad.json");
+
+    /// <summary>ptt-pad.json に書き出す。書けなければ例外。</summary>
+    public void Save()
+    {
+        Normalize();
+        File.WriteAllText(FilePath, JsonSerializer.Serialize(this, new JsonSerializerOptions { WriteIndented = true }));
+        Log.Info("設定を保存しました");
+    }
+
+    /// <summary>設定ファイルを消して、既定値に戻す（このオブジェクトの中身も既定値にする）。</summary>
+    public void ResetToDefaults()
+    {
+        try { if (File.Exists(FilePath)) File.Delete(FilePath); } catch (Exception ex) { Log.Error("設定ファイルを消せません", ex); }
+        CopyFrom(new Config());
+        Log.Info("設定を既定値に戻しました");
+    }
+
+    /// <summary>他の Config の値を、このオブジェクトに写す（動いている常駐処理が持つオブジェクトを差し替えずに、設定を反映するため）。</summary>
+    public void CopyFrom(Config other)
+    {
+        foreach (var prop in typeof(Config).GetProperties())
+        {
+            if (!prop.CanRead || !prop.CanWrite) continue;
+            var v = prop.GetValue(other);
+            if (v is Array arr) v = arr.Clone();
+            prop.SetValue(this, v);
+        }
+        Normalize();
+    }
 
     /// <summary>音声入力が開いたまま止まっているとき、この秒数で PttPad が自動で閉じる（0 = 閉じない）。</summary>
     public int VoiceAutoCloseSeconds { get; set; } = 30;
@@ -64,7 +138,7 @@ internal sealed class Config
         var cfg = new Config();
         try
         {
-            var path = Path.Combine(AppContext.BaseDirectory, "ptt-pad.json");
+            var path = FilePath;
             if (File.Exists(path))
             {
                 var loaded = JsonSerializer.Deserialize<Config>(File.ReadAllText(path), new JsonSerializerOptions
@@ -81,23 +155,7 @@ internal sealed class Config
         {
             Log.Error("設定ファイルの読み込みに失敗（既定値を使います）", ex);
         }
-        if (cfg.PollIntervalMs < 100) cfg.PollIntervalMs = 100;
-        cfg.ModeKey = Math.Clamp(cfg.ModeKey, 0, 4);
-        cfg.TeamsKey = Math.Clamp(cfg.TeamsKey, 0, 4);
-        cfg.VoiceKey = Math.Clamp(cfg.VoiceKey, 0, 4);
-        cfg.PenKey = Math.Clamp(cfg.PenKey, 0, 4);
-        var used = new[] { cfg.ModeKey, cfg.TeamsKey, cfg.VoiceKey, cfg.PenKey };
-        for (var i = 0; i < used.Length; i++)
-            for (var j = i + 1; j < used.Length; j++)
-                if (used[i] != 0 && used[i] == used[j])
-                {
-                    Log.Info("キーの役目が重なっているので、既定の割り当て（モード 1 / Teams 2 / 音声・レーザー 3 / ペン 4）にします");
-                    cfg.ModeKey = 1; cfg.TeamsKey = 2; cfg.VoiceKey = 3; cfg.PenKey = 4;
-                    i = used.Length; // 外側も抜ける
-                    break;
-                }
-        if (cfg.VoiceAutoCloseSeconds < 0) cfg.VoiceAutoCloseSeconds = 0;
-        if (cfg.ResendIntervalMs < 200) cfg.ResendIntervalMs = 200;
+        cfg.Normalize();
         return cfg;
     }
 }

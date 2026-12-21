@@ -28,6 +28,7 @@ internal sealed class TrayApp : ApplicationContext
         _statusItem = new ToolStripMenuItem("起動中…") { Enabled = false };
         var menu = new ContextMenuStrip();
         menu.Items.Add(_statusItem);
+        menu.Items.Add("設定…", null, (_, _) => ShowSettings());
         menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add("診断を保存: ミュート中", null, (_, _) => RunDiagnose("muted"));
         menu.Items.Add("診断を保存: 解除中", null, (_, _) => RunDiagnose("unmuted"));
@@ -45,7 +46,8 @@ internal sealed class TrayApp : ApplicationContext
             Visible = true,
         };
 
-        if (_cfg.VoiceKey != 0) _panelWatcher = new VoiceTypingWin32.PanelWatcher(_cfg.VoiceHostProcess, _cfg.VoiceWindowClass);
+        _tray.DoubleClick += (_, _) => ShowSettings();
+        _panelWatcher = new VoiceTypingWin32.PanelWatcher(_cfg.VoiceHostProcess, _cfg.VoiceWindowClass);
 
         _worker = new Thread(Loop) { IsBackground = true, Name = "ptt-pad-poll" };
         _worker.SetApartmentState(ApartmentState.MTA);
@@ -54,6 +56,34 @@ internal sealed class TrayApp : ApplicationContext
 
     // 音声入力の小窓の開閉を追う（イベントのフックは、メッセージループのある UI スレッドで作る）
     private readonly VoiceTypingWin32.PanelWatcher? _panelWatcher;
+    /// <summary>設定画面・トレイ・診断コピーが見る、今の状態。</summary>
+    internal sealed record PadStatus(byte[] Leds, bool Presentation, bool? TeamsMuted, bool Connected, bool SlideRunning, string Voice, string Teams);
+
+    private volatile PadStatus _status = new(new byte[4], false, null, false, false, "", "");
+    private SettingsForm? _settings;
+
+    internal PadStatus Status => _status;
+    internal Config Config => _cfg;
+
+    /// <summary>キーの押下・解放を、パッドから来たものとして処理させる（設定画面のシミュレーション用）。</summary>
+    internal void InjectKey(int key, bool down)
+    {
+        if (key < 1 || key > 4) return;
+        _keys.Enqueue((key, down));
+        _wake.Set();
+    }
+
+    private void ShowSettings()
+    {
+        if (_settings is { IsDisposed: false })
+        {
+            _settings.Activate();
+            return;
+        }
+        _settings = new SettingsForm(this);
+        _settings.Show();
+    }
+
     private readonly ConcurrentQueue<(int Key, bool Down)> _keys = new();
     private readonly AutoResetEvent _wake = new(false);
 
@@ -83,6 +113,14 @@ internal sealed class TrayApp : ApplicationContext
         long teamsExpectUntil = 0;
         var slide = default(SlideShowState);
 
+        // 設定画面のシミュレーション（KeySender.DryRun）の間の、仮の状態
+        bool? simTeams = null;       // Teams: 仮のミュート状態
+        var simLaser = false;
+        var simPen = false;
+        var wasDry = false;
+        var prevRunning = false;     // スライドショーが動いていたか（開始・終了の「変化」を見るため）
+        var wasConnectedLog = false;
+
         // 音声入力
         var vs = new VoiceState(false, null, "");
         long lastOpenTick = 0;       // パネルが開いているのを最後に見た時刻
@@ -94,13 +132,17 @@ internal sealed class TrayApp : ApplicationContext
         string lastVoiceLog = "";
 
         // Teams の状態: キーで切り替えた直後は期待値を優先する
-        bool? EffMuted() => teamsExpectMuted ?? confirmed;
+        bool? EffMuted() => KeySender.DryRun ? (simTeams ?? confirmed ?? true) : (teamsExpectMuted ?? confirmed);
+
+        // シミュレーション中は、期待を時間で外さない（実際の状態が追いつかないため）
+        long Until(long now, long ms) => KeySender.DryRun ? long.MaxValue : now + ms;
 
         void SetTeams(bool muted, long now)
         {
             KeySender.WinAltK();
+            if (KeySender.DryRun) simTeams = muted;
             teamsExpectMuted = muted;
-            teamsExpectUntil = now + 2500;
+            teamsExpectUntil = Until(now, 2500);
         }
 
         bool VoicePanelUp() => voice != null && (vs.PanelOpen || expectListening == true);
@@ -108,7 +150,7 @@ internal sealed class TrayApp : ApplicationContext
         void CloseVoice(long now)
         {
             KeySender.Esc();
-            expectListening = false; expectUntil = now + 2000;
+            expectListening = false; expectUntil = Until(now, 2000);
             vs = new VoiceState(false, null, "閉じる操作を送った");
             lastOpenTick = 0;
         }
@@ -135,7 +177,7 @@ internal sealed class TrayApp : ApplicationContext
             }
             Log.Info(vs.PanelOpen ? "キー: 音声入力を再開 (Win+H)" : "キー: 音声入力を開く (Win+H)");
             KeySender.WinH();
-            expectListening = true; expectUntil = now + 2000;
+            expectListening = true; expectUntil = Until(now, 2000);
         }
 
         void TeamsKeyDown(long now)
@@ -204,10 +246,25 @@ internal sealed class TrayApp : ApplicationContext
                     pttHolding = false;
                 }
                 wasConnected = connected;
+                if (connected != wasConnectedLog)
+                {
+                    Log.Info(connected ? "パッドにつながりました" : "パッドが見つかりません（挿すと自動でつながります）");
+                    wasConnectedLog = connected;
+                }
                 var now = Environment.TickCount64;
 
+                // シミュレーションを始めた／終えたとき、仮の状態を捨てる
+                if (KeySender.DryRun != wasDry)
+                {
+                    wasDry = KeySender.DryRun;
+                    simTeams = null; simLaser = false; simPen = false;
+                    teamsExpectMuted = null; expectListening = null;
+                    pttHolding = false; locked = false;
+                    Log.Info(wasDry ? "シミュレーション: 開始（キーは送りません）" : "シミュレーション: 終了");
+                }
+
                 // 期待に実際が追いついたら期待を外す
-                if (teamsExpectMuted != null && (confirmed == teamsExpectMuted || now > teamsExpectUntil)) teamsExpectMuted = null;
+                if (teamsExpectMuted != null && ((!KeySender.DryRun && confirmed == teamsExpectMuted) || now > teamsExpectUntil)) teamsExpectMuted = null;
                 // 画面側で話せなくなった（ミュート／通話外）ら、PTT・固定を終える
                 if (EffMuted() != false) { pttHolding = false; locked = false; }
 
@@ -221,7 +278,7 @@ internal sealed class TrayApp : ApplicationContext
                     var desc = $"パネル={(vs.PanelOpen ? "開" : "閉")} 聞き取り={(vs.Listening == null ? "不明" : vs.Listening == true ? "中" : "止まっている")} {vs.Detail}";
                     if (desc != lastVoiceLog) { Log.Info("音声入力: " + desc); lastVoiceLog = desc; }
 
-                    if (expectListening != null && vs.EffectiveListening == expectListening) expectListening = null;
+                    if (expectListening != null && !KeySender.DryRun && vs.EffectiveListening == expectListening) expectListening = null;
                     if (expectListening != null && now > expectUntil) expectListening = null;
 
                     // 止まったまま開いている状態が続いたら自動で閉じる
@@ -239,8 +296,16 @@ internal sealed class TrayApp : ApplicationContext
                 }
 
                 // ---- 発表モード: PowerPoint のスライドショーの状態 ----
-                if (presentation) slide = pres.Poll();
-                else slide = default;
+                if (KeySender.DryRun) slide = new SlideShowState(true, simLaser, !simLaser && simPen);
+                else slide = pres.Poll();
+                // スライドショーの「開始」で発表モード、「終了」で通常モード（状態ではなく変化に追従する。キー1の手動切替が次の変化まで優先）
+                if (!KeySender.DryRun)
+                {
+                    if (slide.Running && !prevRunning) { presentation = true; Log.Info("スライドショー開始: 発表モードにします"); }
+                    else if (!slide.Running && prevRunning) { presentation = false; Log.Info("スライドショー終了: 通常モードに戻します"); }
+                    prevRunning = slide.Running;
+                }
+                else prevRunning = false;
 
                 // ---- キー ----
                 while (_keys.TryDequeue(out var ev))
@@ -259,25 +324,27 @@ internal sealed class TrayApp : ApplicationContext
                     else if (key == _cfg.ModeKey)
                     {
                         presentation = !presentation;
-                        Log.Info(presentation ? "モード: 発表" : "モード: 通常");
-                        slide = presentation ? pres.Poll() : default;
+                        Log.Info(presentation ? "モード: 発表（手動）" : "モード: 通常（手動）");
+                    }
+                    else if (key == _cfg.LockKey && _cfg.TeamsKey != 0 && held[_cfg.TeamsKey] && pttHolding && !locked)
+                    {
+                        // Teams のキーを押したまま、隣の固定キーを押した: 固定（離しても話せたまま）
+                        locked = true;
+                        Log.Info("キー: Teams を固定（離しても話せたまま）");
                     }
                     else if (key == _cfg.VoiceKey)
                     {
-                        if (_cfg.TeamsKey != 0 && held[_cfg.TeamsKey] && pttHolding && !locked)
+                        if (presentation)
                         {
-                            locked = true;
-                            Log.Info("キー: Teams を固定（離しても話せたまま）");
-                        }
-                        else if (presentation)
-                        {
-                            if (pres.ToggleLaser()) slide = pres.Poll();
+                            if (KeySender.DryRun) { simLaser = !simLaser; if (simLaser) simPen = false; Log.Info("（模擬）レーザーポインター"); }
+                            else pres.ToggleLaser();
                         }
                         else VoiceKeyPressed(now);
                     }
                     else if (key == _cfg.PenKey && presentation)
                     {
-                        if (pres.TogglePen()) slide = pres.Poll();
+                        if (KeySender.DryRun) { simPen = !simPen; if (simPen) simLaser = false; Log.Info("（模擬）ペン"); }
+                        else pres.TogglePen();
                     }
                     sentOk = false;
                 }
@@ -312,7 +379,11 @@ internal sealed class TrayApp : ApplicationContext
                     if (!sentOk) wasConnected = false;
                 }
 
-                Post(confirmed, connected ? Diagnostics.Describe(confirmed) : "ptt-pad が見つかりません");
+                var teamsText = Diagnostics.Describe(EffMuted());
+                var voiceText = vs.PanelOpen ? (vs.Listening == false ? "開いている（止まっている）" : "聞き取り中") : "閉じている";
+                var st = new PadStatus((byte[])leds.Clone(), presentation, EffMuted(), connected, slide.Running, voiceText, teamsText);
+                _status = st;
+                Post(st);
             }
             catch (Exception ex)
             {
@@ -323,14 +394,58 @@ internal sealed class TrayApp : ApplicationContext
         try { hid.Send(new byte[4]); } catch { /* 終了時は消灯を試みるだけ */ }
     }
 
-    private void Post(bool? state, string text)
+    private readonly System.Collections.Generic.Dictionary<string, Icon> _icons = new();
+
+    private void Post(PadStatus st)
     {
+        var line = !st.Connected ? "ptt-pad が見つかりません" : st.Teams;
+        var text = $"{(st.Presentation ? "発表モード" : "通常モード")} / {line}";
         _ui.Post(_ =>
         {
             _statusItem.Text = text;
             _tray.Text = Truncate("ptt-pad: " + text, 63);
-            _tray.Icon = state == true ? _iconMuted : state == false ? _iconUnmuted : _iconOff;
+            _tray.Icon = StatusIcon(st);
         }, null);
+    }
+
+    /// <summary>トレイのアイコン: 丸の色 = Teams（灰 = 通話外、緑 = 話せる、赤 = ミュート中）、右下の四角 = 発表モード、右上の点 = 音声入力が聞き取り中、丸が輪だけ = パッドなし。</summary>
+    private Icon StatusIcon(PadStatus st)
+    {
+        var listening = st.Voice == "聞き取り中";
+        var key = $"{(st.TeamsMuted == null ? 'n' : st.TeamsMuted == true ? 'm' : 'u')}{(st.Presentation ? 'P' : '-')}{(listening ? 'V' : '-')}{(st.Connected ? 'C' : 'x')}";
+        if (_icons.TryGetValue(key, out var cached)) return cached;
+        var color = st.TeamsMuted == null ? Color.Gray : st.TeamsMuted == true ? Color.Crimson : Color.SeaGreen;
+        using var bmp = new Bitmap(16, 16);
+        using (var g = Graphics.FromImage(bmp))
+        {
+            g.Clear(Color.Transparent);
+            g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+            if (st.Connected)
+            {
+                using var b = new SolidBrush(color);
+                g.FillEllipse(b, 1, 1, 14, 14);
+            }
+            else
+            {
+                using var pen = new Pen(color, 2);
+                g.DrawEllipse(pen, 2, 2, 11, 11);
+            }
+            if (st.Presentation)
+            {
+                g.FillRectangle(Brushes.RoyalBlue, 8, 8, 8, 8);
+                g.DrawRectangle(Pens.White, 8, 8, 7, 7);
+            }
+            if (listening)
+            {
+                g.FillEllipse(Brushes.Gold, 9, 0, 7, 7);
+                g.DrawEllipse(Pens.White, 9, 0, 6, 6);
+            }
+        }
+        var h = bmp.GetHicon();
+        using var tmp = Icon.FromHandle(h);
+        var icon = (Icon)tmp.Clone();
+        _icons[key] = icon;
+        return icon;
     }
 
     private void RunDiagnose(string label)
@@ -374,7 +489,7 @@ internal sealed class TrayApp : ApplicationContext
         return ok ? 0 : 1;
     }
 
-    private static void OpenFolder()
+    internal static void OpenFolder()
     {
         try
         {
