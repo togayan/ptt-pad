@@ -29,6 +29,7 @@ internal sealed class TrayApp : ApplicationContext
         var menu = new ContextMenuStrip();
         menu.Items.Add(_statusItem);
         menu.Items.Add("設定…", null, (_, _) => ShowSettings());
+        menu.Items.Add("動作確認…", null, (_, _) => ShowCheck());
         menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add("診断を保存: ミュート中", null, (_, _) => RunDiagnose("muted"));
         menu.Items.Add("診断を保存: 解除中", null, (_, _) => RunDiagnose("unmuted"));
@@ -61,6 +62,7 @@ internal sealed class TrayApp : ApplicationContext
 
     private volatile PadStatus _status = new(new byte[4], false, null, false, false, "", "");
     private SettingsForm? _settings;
+    private CheckForm? _check;
 
     internal PadStatus Status => _status;
     internal Config Config => _cfg;
@@ -71,6 +73,17 @@ internal sealed class TrayApp : ApplicationContext
         if (key < 1 || key > 4) return;
         _keys.Enqueue((key, down));
         _wake.Set();
+    }
+
+    private void ShowCheck()
+    {
+        if (_check is { IsDisposed: false })
+        {
+            _check.Activate();
+            return;
+        }
+        _check = new CheckForm(this);
+        _check.Show();
     }
 
     private void ShowSettings()
