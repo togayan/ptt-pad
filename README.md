@@ -17,6 +17,7 @@ Teams やAIアシスタント用の物理プッシュトゥトーク（PTT）ボ
 
 ```
 firmware/  ボードのファーム (Rust / Embassy)
+bootloader/  ボードのブートローダー (Rust / embassy-boot-rp。PC からの更新を入れ替える)
 host/      PC 側の常駐プログラム PttPad (C# / .NET)
 tools/     動作確認ツール (pad_check.py)
 docs/      調査メモ
@@ -26,8 +27,9 @@ docs/      調査メモ
 
 [Releases](../../releases) の最新版から、ログインなしで落とせます（リポジトリ公開後）。
 
-- `ptt-pad-vX.Y.Z.uf2` … ボードに書き込むファーム
-- `PttPad-win-x64-vX.Y.Z.zip` … PC 側の常駐プログラム（展開して `PttPad.exe` を実行）
+- `ptt-pad-first-flash-vX.Y.Z.uf2` … ボードに初回だけ書き込むもの（ブートローダー + ファーム）
+- `ptt-pad-app-vX.Y.Z.bin` … ファームだけ（PC から更新するときに使う。PttPad の zip にも同梱）
+- `PttPad-win-x64-vX.Y.Z.zip` … PC 側の常駐プログラム（展開して `PttPad.exe` を実行。`firmware\` フォルダに上の 2 つが入っています）
 
 `vX.Y.Z` のタグを push する（または GitHub の Releases 画面で新しいタグ付きのリリースを作る）と、GitHub Actions が両方をビルドして Releases に添付します。
 
@@ -35,8 +37,8 @@ docs/      調査メモ
 
 1. GitHub のこのリポジトリの **Actions** タブを開く
 2. 一番上（最新）の `build-uf2` の実行をクリック
-3. 下の **Artifacts** にある `ptt-pad-uf2` をクリックして zip をダウンロード
-4. zip を展開すると `ptt-pad.uf2` が出てきます
+3. 下の **Artifacts** にある `ptt-pad-firmware` をクリックして zip をダウンロード
+4. zip を展開すると `ptt-pad-first-flash.uf2`（初回用）と `ptt-pad-app.bin`（更新用）が出てきます
 
 （ダウンロードにはGitHubへのログインが必要です。緑のチェックが付いた実行を選んでください。）
 
@@ -44,15 +46,24 @@ docs/      調査メモ
 
 1. ボードの **BOOTSEL ボタンを押したまま** USB で PC に挿す
 2. `RPI-RP2` というドライブが現れたらボタンを離す
-3. `ptt-pad.uf2` をそのドライブにコピーする
+3. `ptt-pad-first-flash.uf2` をそのドライブにコピーする
 4. 自動で再起動します（LED が順番に点灯します）。PC には「HID デバイス」として認識されます（ドライバー不要）
 
-### ケースを開けずに書き込みモードにする
+これは**初回だけ**です。ブートローダーが入ったあとは、ドライブ（ストレージ）を出さずに、PC から更新できます（下）。
 
-この版以降のファームが書き込まれていれば、BOOTSEL ボタンを押さなくても、PC から命令を送って書き込みモード（`RPI-RP2` ドライブが出る状態）にできます。
+### ファームの更新（ストレージなし）
+
+- PttPad は、パッドのファームの版を確認して、同梱のものより古ければ、トレイのメニューと設定画面で「⚠ ファームが古いです」と知らせます（記号と文で出すので、色が分からなくても読めます）。
+- 更新は、トレイのメニューの「⚠ ファームが古いです — 更新…」、または「動作確認…」の「上級者向け」→「ファームを更新…」。USB の HID だけで送り、ドライバーは要りません。途中で USB を抜いても、前のファームで起動します。
+- コマンド: `uv run --with hidapi tools/pad_check.py fwinfo`（版を見る）、`... fwupdate ptt-pad-app.bin`（更新する）。
+- しくみ（フラッシュの配置・初回の手順・うまくいかないとき）は [docs/firmware-update.md](docs/firmware-update.md)。
+
+### ケースを開けずに書き込みモードにする（上級者向け）
+
+通常は使いません（更新は上の方法で足ります）。BOOTSEL ボタンを押さなくても、PC から命令を送って書き込みモード（`RPI-RP2` ドライブが出る状態）にできます。
 命令を送ると、4 つの LED が一度全部点灯して、USB ブートローダーで再起動します。
 
-- PttPad: トレイのメニュー「ファーム書き込みモードにする（BOOTSEL）」、または `PttPad.exe --bootsel`（確認なしは `--yes` も付ける）
+- PttPad: 「動作確認…」→「上級者向け」→「書き込みモード（BOOTSEL）にする…」、または `PttPad.exe --bootsel`（確認なしは `--yes` も付ける）
 - Python: `uv run --with hidapi tools/pad_check.py bootsel`（確認なしは `-y`）
 
 **この機能を入れる最初の 1 回だけは、BOOTSEL ボタンを押して書き込む必要があります。** ファームが古いと、命令を送っても何も起きません。
@@ -101,6 +112,7 @@ VID `0x1209` / PID `0x0001`、usage page `0xFF00` のインターフェース。
   hidapi で書くときは先頭にレポート ID の `0` を付けて `[0x00, k1, k2, k3, k4]`。
 - 書き込みモード命令: 出力が `[0x00, 0xB0, 0x07, 0xF0, 0xA5]`（先頭の 0 はレポート ID）のとき、USB ブートローダーへ再起動します。
   LED の値は `0`〜`3` だけなので、LED の指示とは取り違えません（LED の値に `3` より大きいものを含む出力は、LED としては無視します）。
+- 管理用のインターフェース（usage page `0xFF01`、入出力とも 64 バイト、レポート ID なし）: バージョンの確認と更新。命令は `firmware/src/mgmt.rs` の先頭を参照。
 - PC から最初の出力レポートを受けると、LED は PC の指示だけに従います（それまでは押している間だけ点灯）。
 
 ## PC 側の常駐プログラム（PttPad）

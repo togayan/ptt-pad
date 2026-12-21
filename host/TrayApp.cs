@@ -35,7 +35,8 @@ internal sealed class TrayApp : ApplicationContext
         menu.Items.Add("診断を保存: 解除中", null, (_, _) => RunDiagnose("unmuted"));
         menu.Items.Add("診断を保存: 通話外", null, (_, _) => RunDiagnose("nocall"));
         menu.Items.Add("ログ・診断のフォルダを開く", null, (_, _) => OpenFolder());
-        menu.Items.Add("ファーム書き込みモードにする（BOOTSEL）", null, (_, _) => RunBootsel(_cfg, confirm: true));
+        _fwItem = new ToolStripMenuItem("⚠ ファームが古いです — 更新…", null, (_, _) => FirmwareUpdate.Run(this, null)) { Visible = false };
+        menu.Items.Insert(1, _fwItem);
         menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add("終了", null, (_, _) => ExitThread());
 
@@ -62,6 +63,43 @@ internal sealed class TrayApp : ApplicationContext
 
     private volatile PadStatus _status = new(new byte[4], false, null, false, false, "", "");
     private SettingsForm? _settings;
+
+    // --- ファームのバージョン確認（同梱のファームと比べる）---
+    private readonly ToolStripMenuItem _fwItem;
+    private readonly FirmwareBundle? _bundle = FirmwareBundle.Load();
+    private volatile FwStatus _fw = new(FwKind.Unknown, null, null);
+    private int _fwChecking;
+    private bool _fwNotified;
+    internal FirmwareBundle? Bundle => _bundle;
+    internal FwStatus Fw => _fw;
+
+    /// <summary>パッドのファームの版を、バックグラウンドで確認し直す。古ければ、トレイのメニューと吹き出しで知らせる。</summary>
+    internal void RefreshFirmware(int attempts = 3)
+    {
+        if (Interlocked.Exchange(ref _fwChecking, 1) == 1) return;
+        ThreadPool.QueueUserWorkItem(_ =>
+        {
+            try
+            {
+                var st = FirmwareUpdate.Check(_cfg, _bundle, attempts);
+                _fw = st;
+                Log.Info("ファーム: " + st.Text);
+                if (st.NeedsUpdate && !_fwNotified)
+                {
+                    _fwNotified = true;
+                    _ui.Post(_ => _tray.ShowBalloonTip(5000, "ptt-pad", "ファームが古いです。トレイのメニューから更新できます。", ToolTipIcon.Warning), null);
+                }
+            }
+            catch (Exception ex)
+            {
+                Log.Error("ファームの確認に失敗", ex);
+            }
+            finally
+            {
+                Volatile.Write(ref _fwChecking, 0);
+            }
+        });
+    }
     private CheckForm? _check;
 
     internal PadStatus Status => _status;
@@ -255,6 +293,7 @@ internal sealed class TrayApp : ApplicationContext
                 if (connected && !wasConnected)
                 {
                     sentOk = false; // つなぎ直したら現在の状態を再送
+                    RefreshFirmware();
                     Array.Clear(held);
                     pttHolding = false;
                 }
@@ -422,10 +461,12 @@ internal sealed class TrayApp : ApplicationContext
     {
         var line = !st.Connected ? "ptt-pad が見つかりません" : st.Teams;
         var text = $"{(st.Presentation ? "発表モード" : "通常モード")} / {line}";
+        var needsFw = st.Connected && _fw.NeedsUpdate;
         _ui.Post(_ =>
         {
             _statusItem.Text = text;
-            _tray.Text = Truncate("ptt-pad: " + text, 63);
+            _fwItem.Visible = needsFw;
+            _tray.Text = Truncate((needsFw ? "ptt-pad ⚠ファーム古い: " : "ptt-pad: ") + text, 63);
             _tray.Icon = StatusIcon(st);
         }, null);
     }

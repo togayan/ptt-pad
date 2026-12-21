@@ -25,20 +25,30 @@ jobs:
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
-          workspaces: firmware
+          workspaces: |
+            firmware
+            bootloader
+
+      - name: Build bootloader
+        working-directory: bootloader
+        run: cargo build --release --locked
 
       - name: Build firmware
         working-directory: firmware
         run: cargo build --release --locked
 
-      - name: Install elf2uf2-rs
-        run: cargo install elf2uf2-rs --version 2.2.0 --locked --no-default-features
-
-      - name: Convert ELF to UF2
-        run: elf2uf2-rs firmware/target/thumbv6m-none-eabi/release/ptt-pad ptt-pad.uf2
+      # ELF から、初回に書く UF2（ブートローダー + ファーム）と、PC からの更新に使う .bin を作る
+      - name: Make images
+        run: |
+          python3 -I tools/elf2image.py uf2 ptt-pad-first-flash.uf2 \
+            bootloader/target/thumbv6m-none-eabi/release/ptt-pad-bootloader \
+            firmware/target/thumbv6m-none-eabi/release/ptt-pad
+          python3 -I tools/elf2image.py bin ptt-pad-app.bin firmware/target/thumbv6m-none-eabi/release/ptt-pad
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: ptt-pad-uf2
-          path: ptt-pad.uf2
+          name: ptt-pad-firmware
+          path: |
+            ptt-pad-first-flash.uf2
+            ptt-pad-app.bin
           if-no-files-found: error

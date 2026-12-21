@@ -15,6 +15,7 @@ internal sealed class CheckForm : Form
     private readonly Panel[] _keyBoxes = new Panel[4];
     private readonly CheckBox _sim = new();
     private readonly Label _status = new();
+    private readonly Label _fwLabel = new();
     private readonly bool[] _simHeld = new bool[4];
     private readonly System.Windows.Forms.Timer _timer = new() { Interval = 100 };
 
@@ -36,7 +37,7 @@ internal sealed class CheckForm : Form
         FormBorderStyle = FormBorderStyle.FixedDialog;
         MaximizeBox = false;
         StartPosition = FormStartPosition.CenterScreen;
-        ClientSize = new Size(640, 330);
+        ClientSize = new Size(640, 450);
         Font = new Font("Yu Gothic UI", 9F);
 
         Controls.Add(new Label
@@ -81,6 +82,18 @@ internal sealed class CheckForm : Form
             x += width + 8;
         }
 
+        // 上級者向け: ファームの更新と、書き込みモード（めったに使わない）
+        var adv = new GroupBox { Left = 12, Top = 324, Width = 616, Height = 114, Text = "上級者向け: ファーム" };
+        _fwLabel.SetBounds(10, 20, 596, 36);
+        var update = new Button { Left = 10, Top = 64, Width = 150, Height = 28, Text = "ファームを更新…" };
+        update.Click += (_, _) => FirmwareUpdate.Run(_app, this);
+        var boot = new Button { Left = 168, Top = 64, Width = 200, Height = 28, Text = "書き込みモード（BOOTSEL）にする…" };
+        boot.Click += (_, _) => TrayApp.RunBootsel(_cfg, confirm: true);
+        var folder = new Button { Left = 376, Top = 64, Width = 150, Height = 28, Text = "firmware フォルダを開く" };
+        folder.Click += (_, _) => FirmwareUpdate.OpenFirmwareFolder();
+        adv.Controls.AddRange(new Control[] { _fwLabel, update, boot, folder });
+        Controls.Add(adv);
+
         _timer.Tick += (_, _) => Tick();
         _timer.Start();
         FormClosed += (_, _) =>
@@ -108,6 +121,7 @@ internal sealed class CheckForm : Form
         _status.Text = $"パッド: {(st.Connected ? "つながっている" : "見つからない（挿すと自動でつながります）")}\n"
                      + $"モード: {(st.Presentation ? "発表" : "通常")}（スライドショー: {(st.SlideRunning ? "あり" : "なし")}）\n"
                      + $"Teams: {st.Teams}　音声入力: {st.Voice}";
+        _fwLabel.Text = _app.Fw.Text;
     }
 
     private void PaintKey(Graphics g, int index)

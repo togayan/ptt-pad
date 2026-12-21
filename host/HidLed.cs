@@ -244,6 +244,58 @@ internal sealed class HidLed : IDisposable
         return false;
     }
 
+    /// <summary>
+    /// 指定の usage page の HID インターフェース（管理用 = 0xFF01 など）を、読み書きできる非同期ストリームで開く。無ければ null。
+    /// 管理用の通信（バージョン確認・ファーム更新）で使う。キー/LED 用の接続とは別に開く。
+    /// </summary>
+    internal static System.IO.FileStream? OpenInterface(ushort vid, ushort pid, ushort usagePage, out int inputLength, out int outputLength)
+    {
+        inputLength = 0;
+        outputLength = 0;
+        HidD_GetHidGuid(out var hidGuid);
+        var set = SetupDiGetClassDevs(ref hidGuid, IntPtr.Zero, IntPtr.Zero, DIGCF_PRESENT | DIGCF_DEVICEINTERFACE);
+        if (set == IntPtr.Zero || set == new IntPtr(-1)) return null;
+        try
+        {
+            for (uint i = 0; ; i++)
+            {
+                var data = new SP_DEVICE_INTERFACE_DATA { cbSize = (uint)Marshal.SizeOf<SP_DEVICE_INTERFACE_DATA>() };
+                if (!SetupDiEnumDeviceInterfaces(set, IntPtr.Zero, ref hidGuid, i, ref data)) break;
+                var path = GetInterfacePath(set, ref data);
+                if (path == null) continue;
+
+                using var probe = CreateFile(path, 0, FILE_SHARE_READ | FILE_SHARE_WRITE, IntPtr.Zero, OPEN_EXISTING, 0, IntPtr.Zero);
+                if (probe.IsInvalid) continue;
+                var attr = new HIDD_ATTRIBUTES { Size = (uint)Marshal.SizeOf<HIDD_ATTRIBUTES>() };
+                if (!HidD_GetAttributes(probe, ref attr)) continue;
+                if (attr.VendorID != vid || attr.ProductID != pid) continue;
+                if (!HidD_GetPreparsedData(probe, out var pre)) continue;
+                HIDP_CAPS caps;
+                try
+                {
+                    if (HidP_GetCaps(pre, out caps) != HIDP_STATUS_SUCCESS) continue;
+                }
+                finally
+                {
+                    HidD_FreePreparsedData(pre);
+                }
+                if (caps.UsagePage != usagePage) continue;
+
+                var h = CreateFile(path, GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                    IntPtr.Zero, OPEN_EXISTING, FILE_FLAG_OVERLAPPED, IntPtr.Zero);
+                if (h.IsInvalid) continue;
+                inputLength = caps.InputReportByteLength;
+                outputLength = caps.OutputReportByteLength;
+                return new System.IO.FileStream(h, System.IO.FileAccess.ReadWrite, 1, isAsync: true);
+            }
+        }
+        finally
+        {
+            SetupDiDestroyDeviceInfoList(set);
+        }
+        return null;
+    }
+
     private static string? GetInterfacePath(IntPtr set, ref SP_DEVICE_INTERFACE_DATA data)
     {
         SetupDiGetDeviceInterfaceDetail(set, ref data, IntPtr.Zero, 0, out var required, IntPtr.Zero);
@@ -271,6 +323,7 @@ internal sealed class HidLed : IDisposable
     private const uint FILE_SHARE_READ = 1;
     private const uint FILE_SHARE_WRITE = 2;
     private const uint OPEN_EXISTING = 3;
+    private const uint FILE_FLAG_OVERLAPPED = 0x40000000;
     private const int HIDP_STATUS_SUCCESS = 0x00110000;
 
     [StructLayout(LayoutKind.Sequential)]

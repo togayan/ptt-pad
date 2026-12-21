@@ -1,7 +1,7 @@
 use std::{env, fs, path::PathBuf};
 
 fn main() {
-    // RP2040 のメモリ配置（boot2 256B + フラッシュ 2MB 想定、RAM 264KB）
+    // フラッシュの配置（ブートローダー配下の ACTIVE 領域）。値は bootloader/memory.x と揃える
     let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
     fs::copy("memory.x", out.join("memory.x")).unwrap();
     println!("cargo:rustc-link-search={}", out.display());

@@ -10,14 +10,24 @@
 //!   LED の値は 0..3 なので、0xB0 などを含む普通の LED 指示とは取り違えない（ケースを開けて BOOTSEL を押す代わり）。
 //! PC から最初の出力レポートが来るまでは、押している間そのキーの LED が点く（ハードの確認用）。
 //! 役目（Teams のミュートなど）は PC 側のソフトが決める。ボード上の LED (GP25) は使わない。
+//!
+//! USB にはもう 1 つ、管理用の HID（Usage Page 0xFF01, 64 バイト）がある（mgmt.rs）。バージョンの確認と、
+//! PC から新しいファームを送って更新する（ブートローダー配下で動く。ストレージとしては見えない）。
 
 #![no_std]
 #![no_main]
 
+mod mgmt;
+
+use core::cell::RefCell;
 use core::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 
 use embassy_executor::Spawner;
-use embassy_futures::join::join4;
+use embassy_boot_rp::FirmwareUpdaterConfig;
+use embassy_futures::join::join5;
+use embassy_rp::flash::{Blocking, Flash};
+use embassy_rp::watchdog::Watchdog;
+use embassy_sync::blocking_mutex::Mutex;
 use embassy_rp::bind_interrupts;
 use embassy_rp::bootsel::is_bootsel_pressed;
 use embassy_rp::gpio::{Input, Level, Output, Pull};
@@ -34,6 +44,10 @@ use panic_halt as _;
 bind_interrupts!(struct Irqs {
     USBCTRL_IRQ => InterruptHandler<USB>;
 });
+
+/// ウォッチドッグの時間。固まったら再起動する。更新直後の新しいファームが固まったときは、元のファームに戻る。
+const WATCHDOG_TIMEOUT: Duration = Duration::from_secs(4);
+const FLASH_SIZE: usize = 2 * 1024 * 1024;
 
 /// キーの数。
 const KEY_COUNT: usize = 4;
@@ -119,6 +133,15 @@ async fn main(_spawner: Spawner) {
     let p = embassy_rp::init(Default::default());
     let mut bootsel = p.BOOTSEL;
 
+    // ブートローダーが入れたウォッチドッグを、このファームの設定で引き継ぐ（led_fut で定期的に feed する）
+    let mut watchdog = Watchdog::new(p.WATCHDOG);
+    watchdog.start(WATCHDOG_TIMEOUT);
+
+    // 更新用のフラッシュ（DFU 領域と、入れ替えの状態の領域）
+    let flash = Flash::<_, Blocking, FLASH_SIZE>::new_blocking(p.FLASH);
+    let flash = Mutex::new(RefCell::new(flash));
+    let updater_config = FirmwareUpdaterConfig::from_linkerfile_blocking(&flash, &flash);
+
     // --- ピン配置（Pico のピン番号）。前面から見て、キー1 が左端、キー4 が右端 ---
     //   キー1: LED = 19 番ピン GP14, スイッチ = 20 番ピン GP15
     //   キー2: LED = 11 番ピン GP8,  スイッチ = 12 番ピン GP9
@@ -155,6 +178,7 @@ async fn main(_spawner: Spawner) {
     let mut state = State::new();
     let mut handler_ctrl = LedHandler;
     let mut handler_out = LedHandler;
+    let mut mgmt_state = State::new();
 
     let mut builder = Builder::new(
         driver,
@@ -178,6 +202,21 @@ async fn main(_spawner: Spawner) {
         },
     );
     let (reader, mut writer) = hid.split();
+
+    // 管理用の HID（バージョン確認と更新）。キー/LED の HID とは別のインターフェース
+    let mgmt_hid = HidReaderWriter::<_, 64, 64>::new(
+        &mut builder,
+        &mut mgmt_state,
+        embassy_usb::class::hid::Config {
+            report_descriptor: mgmt::MGMT_DESCRIPTOR,
+            request_handler: None,
+            poll_ms: 1,
+            max_packet_size: 64,
+            hid_subclass: HidSubclass::No,
+            hid_boot_protocol: HidBootProtocol::None,
+        },
+    );
+    let (mgmt_reader, mgmt_writer) = mgmt_hid.split();
 
     let mut usb = builder.build();
     let usb_fut = usb.run();
@@ -229,14 +268,18 @@ async fn main(_spawner: Spawner) {
         }
     };
 
+    let mgmt_fut = mgmt::run(mgmt_reader, mgmt_writer, updater_config);
+
     // --- LED: 起動時に左から右へ順番に点灯し、あとは PC の指示（最初の指示が来るまでは押している間だけ点灯） ---
     let led_fut = async {
         for led in leds.iter_mut() {
             set_led(led, true);
             Timer::after_millis(120).await;
             set_led(led, false);
+            watchdog.feed(WATCHDOG_TIMEOUT);
         }
         loop {
+            watchdog.feed(WATCHDOG_TIMEOUT);
             if BOOT_REQUEST.load(Ordering::Relaxed) {
                 // 全部点灯して、USB の応答が返る時間を置いてから、ブートローダーへ
                 for led in leds.iter_mut() {
@@ -268,5 +311,5 @@ async fn main(_spawner: Spawner) {
         }
     };
 
-    join4(usb_fut, reader_fut, button_fut, led_fut).await;
+    join5(usb_fut, reader_fut, button_fut, led_fut, mgmt_fut).await;
 }

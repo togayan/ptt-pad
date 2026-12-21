@@ -42,19 +42,39 @@ jobs:
           targets: thumbv6m-none-eabi
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
-          workspaces: firmware
+          workspaces: |
+            firmware
+            bootloader
+      - working-directory: bootloader
+        run: cargo build --release --locked
       - working-directory: firmware
         run: cargo build --release --locked
-      - run: cargo install elf2uf2-rs --version 2.2.0 --locked --no-default-features
-      - run: elf2uf2-rs firmware/target/thumbv6m-none-eabi/release/ptt-pad ptt-pad-$TAG.uf2
+      # 初回に書く UF2（ブートローダー + ファーム）と、PC からの更新に使う .bin
+      - name: Make images
+        run: |
+          mkdir -p fw
+          python3 -I tools/elf2image.py uf2 fw/ptt-pad-first-flash.uf2 \
+            bootloader/target/thumbv6m-none-eabi/release/ptt-pad-bootloader \
+            firmware/target/thumbv6m-none-eabi/release/ptt-pad
+          python3 -I tools/elf2image.py bin fw/ptt-pad-app.bin firmware/target/thumbv6m-none-eabi/release/ptt-pad
+          mkdir -p dist-fw
+          cp fw/ptt-pad-first-flash.uf2 "dist-fw/ptt-pad-first-flash-$TAG.uf2"
+          cp fw/ptt-pad-app.bin "dist-fw/ptt-pad-app-$TAG.bin"
+      # Releases に添付する分
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: release-uf2
-          path: ptt-pad-${{ inputs.tag || github.ref_name }}.uf2
+          path: dist-fw/*
+          if-no-files-found: error
+      # PttPad の zip に同梱する分（firmware フォルダに入る。名前にタグは付けない）
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: bundle-fw
+          path: fw/*
           if-no-files-found: error
 
   pc:
-    needs: check-tag
+    needs: [check-tag, firmware]
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -64,6 +84,11 @@ jobs:
         with:
           dotnet-version: 11.0.x
       - run: dotnet publish host/PttPad.csproj -c Release -r win-x64 --self-contained false -o out/PttPad
+      # PttPad が更新に使うファームと、初回に書く UF2 を、zip の firmware フォルダに入れる
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: bundle-fw
+          path: out/PttPad/firmware
       - name: Zip
         shell: pwsh
         run: Compress-Archive -Path out/PttPad/* -DestinationPath "PttPad-win-x64-$env:TAG.zip"
