@@ -232,8 +232,8 @@ PttPad.exe --diagnose-voicetyping 名前 --probe
 
 **設定画面**（トレイのメニュー「設定…」、またはアイコンのダブルクリック）で、次のことができます。
 
-- キーごとの役目を選ぶ（モード切替 / Teams のマイク / 音声入力 Win+H（発表中はレーザー）/ ペン（発表中）/ なし）。同じ役目は 1 つのキーだけです
-- Teams の「固定」に使うキーを選ぶ（**右隣 / 左隣 / なし**。隣のキーに限ります）。図の該当のキーに「固定」と出ます
+- キーごとに、**通常モード**と**発表モード**の役目を別々に選ぶ。選択肢は単独の役目だけです（通常: なし / モード切替 / Teams のマイク / 音声入力 Win+H。発表: なし / モード切替 / Teams のマイク / レーザーポインター / ペン）。同じ役目は、1 つのモードの中では 1 つのキーだけです。**モード切替のキーは両モードで同じ**（片方で選ぶともう片方も同じになります）
+- Teams の「固定」に使うキーを選ぶ（**右隣 / 左隣 / なし**。隣のキーに限り、両モード共通で 1 つ）。Teams を選んだキーの欄の近くに出て、図の該当のキーに「固定」と出ます
 - 「Windows の起動時に起動する」（HKCU の Run に登録。管理者権限は要りません）
 - **シミュレーション**: 図のキーをクリックして押す／離す動きを試せ、ランプが図に出ます（パッドがなくても確認できます）。この間は実際のキー送信と PowerPoint の操作はしません（パッドも実際には効きません）
 - 「ログを開く」「診断情報をコピー」（バージョン・設定・今の状態・ログの最後の方。貼り付ける前に中身を確認してください）
@@ -241,14 +241,16 @@ PttPad.exe --diagnose-voicetyping 名前 --probe
 
 `ptt-pad.json` を直接書いてもかまいません（`PttPad.exe` と同じフォルダ）。次の項目があります。無い項目は既定値です。
 
-- `KeyRoles`: キー1〜4の役目（`"mode"`, `"teams"`, `"voice"`, `"pen"`, `"none"` の 4 つの並び）
+- `KeyRolesNormal`: 通常モードでの、キー1〜4の役目（`"mode"`, `"teams"`, `"voice"`, `"none"` の 4 つの並び）
+- `KeyRolesPresentation`: 発表モードでの役目（`"mode"`, `"teams"`, `"laser"`, `"pen"`, `"none"`）。`"mode"` は両モードで同じキーにしてください（違うと通常側を優先します）
 - `TeamsLockKey`: `"right"` / `"left"` / `"none"`
 - `VoiceAutoCloseSeconds`、`PollIntervalMs`、`ResendIntervalMs`、`VoiceHostProcess`、`VoiceWindowClass`
 - ボタン名が日本語表示などで合わない場合は、診断の結果を見て `MutedButtonPattern`（「いまミュート中」を示すボタン名の正規表現）と `UnmutedButtonPattern` を直します
 
 ```json
 {
-  "KeyRoles": ["mode", "teams", "voice", "pen"],
+  "KeyRolesNormal": ["mode", "teams", "voice", "none"],
+  "KeyRolesPresentation": ["mode", "teams", "laser", "pen"],
   "TeamsLockKey": "right",
   "VoiceAutoCloseSeconds": 30,
   "PollIntervalMs": 300,
@@ -257,7 +259,7 @@ PttPad.exe --diagnose-voicetyping 名前 --probe
 }
 ```
 
-以前の版の `ModeKey` / `TeamsKey` / `VoiceKey` / `PenKey` は、読み込まれません（`KeyRoles` に変わりました）。
+旧形式の `KeyRoles`（1 つの並び）は、読み込むとモードごとの形に移します（`voice` は通常で Win+H・発表でレーザー、`pen` は発表だけ）。それより前の `ModeKey` / `TeamsKey` / `VoiceKey` / `PenKey` は読み込まれません。
 
 ### 開発メモ（PttPad）
 

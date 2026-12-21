@@ -313,7 +313,9 @@ internal sealed class TrayApp : ApplicationContext
                     var (key, down) = ev;
                     now = Environment.TickCount64;
                     held[key] = down;
-                    if (key == _cfg.TeamsKey)
+                    var role = _cfg.RoleOf(key, presentation);
+                    var teamsKey = _cfg.KeyOf("teams", presentation);
+                    if (role == "teams")
                     {
                         if (down) TeamsKeyDown(now); else TeamsKeyUp(now);
                     }
@@ -321,27 +323,27 @@ internal sealed class TrayApp : ApplicationContext
                     {
                         // 離したときは、Teams 以外は何もしない
                     }
-                    else if (key == _cfg.ModeKey)
+                    else if (role == "mode")
                     {
                         presentation = !presentation;
                         Log.Info(presentation ? "モード: 発表（手動）" : "モード: 通常（手動）");
                     }
-                    else if (key == _cfg.LockKey && _cfg.TeamsKey != 0 && held[_cfg.TeamsKey] && pttHolding && !locked)
+                    else if (key == _cfg.LockKeyIn(presentation) && teamsKey != 0 && held[teamsKey] && pttHolding && !locked)
                     {
                         // Teams のキーを押したまま、隣の固定キーを押した: 固定（離しても話せたまま）
                         locked = true;
                         Log.Info("キー: Teams を固定（離しても話せたまま）");
                     }
-                    else if (key == _cfg.VoiceKey)
+                    else if (role == "voice")
                     {
-                        if (presentation)
-                        {
-                            if (KeySender.DryRun) { simLaser = !simLaser; if (simLaser) simPen = false; Log.Info("（模擬）レーザーポインター"); }
-                            else pres.ToggleLaser();
-                        }
-                        else VoiceKeyPressed(now);
+                        VoiceKeyPressed(now);
                     }
-                    else if (key == _cfg.PenKey && presentation)
+                    else if (role == "laser")
+                    {
+                        if (KeySender.DryRun) { simLaser = !simLaser; if (simLaser) simPen = false; Log.Info("（模擬）レーザーポインター"); }
+                        else pres.ToggleLaser();
+                    }
+                    else if (role == "pen")
                     {
                         if (KeySender.DryRun) { simPen = !simPen; if (simPen) simLaser = false; Log.Info("（模擬）ペン"); }
                         else pres.TogglePen();
@@ -351,23 +353,30 @@ internal sealed class TrayApp : ApplicationContext
 
                 // ---- LED ----
                 var leds = new byte[4];
-                if (_cfg.ModeKey != 0) leds[_cfg.ModeKey - 1] = presentation ? HidLed.LedOn : HidLed.LedOff;
-                if (_cfg.TeamsKey != 0 && initialized && EffMuted() == false)
+                for (var k = 1; k <= 4; k++)
                 {
-                    // キーを押して話している間は点灯、キーを押さずに話せている（画面で解除・固定）間は点滅（開きっぱなしの警告）
-                    leds[_cfg.TeamsKey - 1] = held[_cfg.TeamsKey] ? HidLed.LedOn : HidLed.LedSlowBlink;
+                    switch (_cfg.RoleOf(k, presentation))
+                    {
+                        case "mode":
+                            leds[k - 1] = presentation ? HidLed.LedOn : HidLed.LedOff;
+                            break;
+                        case "teams":
+                            // キーを押して話している間は点灯、キーを押さずに話せている（画面で解除・固定）間は点滅（開きっぱなしの警告）
+                            if (initialized && EffMuted() == false) leds[k - 1] = held[k] ? HidLed.LedOn : HidLed.LedSlowBlink;
+                            break;
+                        case "voice":
+                            if (expectListening != null) leds[k - 1] = expectListening == true ? HidLed.LedOn : HidLed.LedOff;
+                            else if (vs.EffectiveListening) leds[k - 1] = HidLed.LedOn;
+                            else if (vs.StoppedOpen) leds[k - 1] = HidLed.LedSlowBlink;
+                            break;
+                        case "laser":
+                            if (slide.Laser) leds[k - 1] = HidLed.LedOn;
+                            break;
+                        case "pen":
+                            if (slide.Pen) leds[k - 1] = HidLed.LedOn;
+                            break;
+                    }
                 }
-                if (_cfg.VoiceKey != 0)
-                {
-                    byte v;
-                    if (presentation) v = slide.Laser ? HidLed.LedOn : HidLed.LedOff;
-                    else if (expectListening != null) v = expectListening == true ? HidLed.LedOn : HidLed.LedOff;
-                    else if (vs.EffectiveListening) v = HidLed.LedOn;
-                    else if (vs.StoppedOpen) v = HidLed.LedSlowBlink;
-                    else v = HidLed.LedOff;
-                    leds[_cfg.VoiceKey - 1] = v;
-                }
-                if (_cfg.PenKey != 0 && presentation && slide.Pen) leds[_cfg.PenKey - 1] = HidLed.LedOn;
 
                 // 状態が変わったとき、再接続したとき、一定時間ごとに送る（ボード側が先に切り替えた LED の答え合わせ）
                 if (connected && (!sentOk || !leds.AsSpan().SequenceEqual(lastLeds) ||

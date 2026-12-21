@@ -29,61 +29,114 @@ internal sealed class Config
     /// <summary>候補から外す語（全員をミュート、通知のミュート、など別機能のボタン）。</summary>
     public string ExcludePattern { get; set; } = @"mute all|everyone|participants|notification|speaker|camera|video|全員|参加者|通知|スピーカー|カメラ|ビデオ";
 
-    // ---- キーの役目 ----
+    // ---- キーの役目（モードごと） ----
 
     /// <summary>
-    /// キー 1〜4（前面から見て左から）の役目。"mode" = モード切替（通常 ⇔ 発表）、"teams" = Teams のマイク、
-    /// "voice" = 音声入力 Win+H（発表モードではレーザー）、"pen" = ペン（発表モード）、"none" = 何もしない。
-    /// 同じ役目を 2 つのキーには付けられない（重なったら後ろのキーを "none" にする）。
+    /// 通常モードでの、キー 1〜4（前面から見て左から）の役目。"mode" = モード切替、"teams" = Teams のマイク、
+    /// "voice" = 音声入力 Win+H、"none" = 何もしない。同じ役目は 1 つのキーだけ（重なったら後ろのキーを "none" にする）。
     /// </summary>
-    public string[] KeyRoles { get; set; } = { "mode", "teams", "voice", "pen" };
+    public string[] KeyRolesNormal { get; set; } = { "mode", "teams", "voice", "none" };
 
     /// <summary>
-    /// Teams の「固定」（Teams のキーを押したまま、このキーを押すと、離しても話せたまま）に使うキー。
+    /// 発表モードでの役目。"mode"、"teams"、"laser" = レーザーポインター、"pen" = ペン ⇔ 矢印、"none"。
+    /// モード切替のキーは、両モードで同じキー（片方に決めるともう片方も同じになる）。
+    /// </summary>
+    public string[] KeyRolesPresentation { get; set; } = { "mode", "teams", "laser", "pen" };
+
+    /// <summary>
+    /// Teams の「固定」（Teams のキーを押したまま、このキーを押すと、離しても話せたまま）に使うキー。両モード共通。
     /// "right" = Teams のキーの右隣、"left" = 左隣、"none" = 固定しない。隣のキーに限る。
     /// </summary>
     public string TeamsLockKey { get; set; } = "right";
 
-    public static readonly string[] RoleIds = { "none", "mode", "teams", "voice", "pen" };
+    /// <summary>旧形式（キー 1〜4 の役目を 1 つの並びで持つ）。読み込んだら新形式に移す。書き出さない。</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string[]? KeyRoles { get; set; }
 
-    private int RoleKey(string role)
+    public static readonly string[] NormalRoleIds = { "none", "mode", "teams", "voice" };
+    public static readonly string[] PresentationRoleIds = { "none", "mode", "teams", "laser", "pen" };
+
+    /// <summary>そのモードでの、キー 1〜4 の役目の並び。</summary>
+    public string[] Roles(bool presentation) => presentation ? KeyRolesPresentation : KeyRolesNormal;
+
+    /// <summary>そのモードでの、キー (1〜4) の役目。範囲外・未設定は "none"。</summary>
+    public string RoleOf(int key, bool presentation)
     {
-        for (var i = 0; i < KeyRoles.Length && i < 4; i++)
-            if (KeyRoles[i] == role) return i + 1;
+        var r = Roles(presentation);
+        return key >= 1 && key <= 4 && key <= r.Length ? r[key - 1] : "none";
+    }
+
+    /// <summary>そのモードで、その役目を持つキー (1〜4)。無ければ 0。</summary>
+    public int KeyOf(string role, bool presentation)
+    {
+        var r = Roles(presentation);
+        for (var i = 0; i < r.Length && i < 4; i++)
+            if (r[i] == role) return i + 1;
         return 0;
     }
 
-    [JsonIgnore] public int ModeKey => RoleKey("mode");
-    [JsonIgnore] public int TeamsKey => RoleKey("teams");
-    [JsonIgnore] public int VoiceKey => RoleKey("voice");
-    [JsonIgnore] public int PenKey => RoleKey("pen");
+    /// <summary>モード切替のキー (1〜4)。両モードで同じ。無ければ 0。</summary>
+    [JsonIgnore] public int ModeKey => KeyOf("mode", false);
 
-    /// <summary>固定に使うキー (1〜4)。無ければ 0。</summary>
-    [JsonIgnore]
-    public int LockKey
+    /// <summary>そのモードでの、固定に使うキー (1〜4)。Teams のキーが無い・固定しない・隣が無いときは 0。</summary>
+    public int LockKeyIn(bool presentation)
     {
-        get
-        {
-            var t = TeamsKey;
-            if (t == 0) return 0;
-            var k = TeamsLockKey == "right" ? t + 1 : TeamsLockKey == "left" ? t - 1 : 0;
-            return k is >= 1 and <= 4 ? k : 0;
-        }
+        var t = KeyOf("teams", presentation);
+        if (t == 0) return 0;
+        var k = TeamsLockKey == "right" ? t + 1 : TeamsLockKey == "left" ? t - 1 : 0;
+        return k is >= 1 and <= 4 ? k : 0;
     }
 
-    /// <summary>値を正しい範囲に直す（キーの役目の長さ・重なり、固定の指定）。</summary>
-    public void Normalize()
+    private static string[] FixRoles(string[]? input, string[] allowed)
     {
         var roles = new string[4];
         for (var i = 0; i < 4; i++)
         {
-            var r = i < (KeyRoles?.Length ?? 0) ? (KeyRoles![i] ?? "none").Trim().ToLowerInvariant() : "none";
-            roles[i] = Array.IndexOf(RoleIds, r) >= 0 ? r : "none";
+            var r = i < (input?.Length ?? 0) ? (input![i] ?? "none").Trim().ToLowerInvariant() : "none";
+            roles[i] = Array.IndexOf(allowed, r) >= 0 ? r : "none";
         }
         for (var i = 0; i < 4; i++)
             for (var j = i + 1; j < 4; j++)
                 if (roles[i] != "none" && roles[i] == roles[j]) roles[j] = "none";
-        KeyRoles = roles;
+        return roles;
+    }
+
+    /// <summary>旧形式の KeyRoles（"voice" = 通常は Win+H・発表ではレーザー、"pen" = 発表のペン）を、モードごとの形に移す。</summary>
+    public void MigrateOldRoles()
+    {
+        if (KeyRoles == null) return;
+        var normal = new string[4];
+        var pres = new string[4];
+        for (var i = 0; i < 4; i++)
+        {
+            var r = i < KeyRoles.Length ? (KeyRoles[i] ?? "none").Trim().ToLowerInvariant() : "none";
+            normal[i] = r switch { "pen" => "none", _ => r };
+            pres[i] = r switch { "voice" => "laser", _ => r };
+        }
+        KeyRolesNormal = normal;
+        KeyRolesPresentation = pres;
+        KeyRoles = null;
+        Log.Info("旧形式の KeyRoles を、モードごとの形に移しました");
+    }
+
+    /// <summary>値を正しい範囲に直す（キーの役目の長さ・重なり、モード切替のキーを両モードで同じに、固定の指定）。</summary>
+    public void Normalize()
+    {
+        var normal = FixRoles(KeyRolesNormal, NormalRoleIds);
+        var pres = FixRoles(KeyRolesPresentation, PresentationRoleIds);
+
+        // モード切替のキーは両モードで同じ。通常側を優先し、無ければ発表側
+        var m = Array.IndexOf(normal, "mode");
+        if (m < 0) m = Array.IndexOf(pres, "mode");
+        for (var i = 0; i < 4; i++)
+        {
+            if (normal[i] == "mode" && i != m) normal[i] = "none";
+            if (pres[i] == "mode" && i != m) pres[i] = "none";
+        }
+        if (m >= 0) { normal[m] = "mode"; pres[m] = "mode"; }
+
+        KeyRolesNormal = normal;
+        KeyRolesPresentation = pres;
         var side = (TeamsLockKey ?? "right").Trim().ToLowerInvariant();
         TeamsLockKey = side is "right" or "left" or "none" ? side : "right";
         if (PollIntervalMs < 100) PollIntervalMs = 100;
@@ -141,13 +194,22 @@ internal sealed class Config
             var path = FilePath;
             if (File.Exists(path))
             {
-                var loaded = JsonSerializer.Deserialize<Config>(File.ReadAllText(path), new JsonSerializerOptions
+                var text = File.ReadAllText(path);
+                var loaded = JsonSerializer.Deserialize<Config>(text, new JsonSerializerOptions
                 {
                     PropertyNameCaseInsensitive = true,
                     ReadCommentHandling = JsonCommentHandling.Skip,
                     AllowTrailingCommas = true,
                 });
-                if (loaded != null) cfg = loaded;
+                if (loaded != null)
+                {
+                    cfg = loaded;
+                    // 新形式の項目が無く、旧形式の KeyRoles があれば移す
+                    var hasNew = text.Contains("KeyRolesNormal", StringComparison.OrdinalIgnoreCase)
+                        || text.Contains("KeyRolesPresentation", StringComparison.OrdinalIgnoreCase);
+                    if (!hasNew) cfg.MigrateOldRoles();
+                    else cfg.KeyRoles = null;
+                }
                 Log.Info("設定ファイルを読み込みました");
             }
         }
