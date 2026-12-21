@@ -26,6 +26,9 @@ internal static class KeySender
     [StructLayout(LayoutKind.Sequential)]
     private struct INPUT { public uint type; public InputUnion u; }
 
+    /// <summary>true の間は、実際にはキーを送らない（設定画面のシミュレーション用）。</summary>
+    public static volatile bool DryRun;
+
     [DllImport("user32.dll", SetLastError = true)]
     private static extern uint SendInput(uint n, INPUT[] inputs, int size);
 
@@ -48,6 +51,11 @@ internal static class KeySender
     /// <summary>キーを順に押して、逆順に離す。送れたら true。</summary>
     private static bool Chord(params ushort[] keys)
     {
+        if (DryRun)
+        {
+            Log.Info("（模擬）キー送信はしません");
+            return true;
+        }
         var list = new INPUT[keys.Length * 2];
         for (var i = 0; i < keys.Length; i++)
         {

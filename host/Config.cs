@@ -1,6 +1,7 @@
 using System;
 using System.IO;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 
 namespace PttPad;
 
@@ -28,25 +29,151 @@ internal sealed class Config
     /// <summary>候補から外す語（全員をミュート、通知のミュート、など別機能のボタン）。</summary>
     public string ExcludePattern { get; set; } = @"mute all|everyone|participants|notification|speaker|camera|video|全員|参加者|通知|スピーカー|カメラ|ビデオ";
 
-    // ---- キーの役目（1〜4。前面から見て左から数える。0 = 使わない。同じキーを 2 つの役目には使えない） ----
-
-    /// <summary>モード切替（通常 ⇔ 発表）のキー。発表モードの間、ランプが点灯する。既定は 1。</summary>
-    public int ModeKey { get; set; } = 1;
+    // ---- キーの役目（モードごと） ----
 
     /// <summary>
-    /// Teams のマイクのキー（両モード共通）。既定は 2。
-    /// ミュート中に押す = 押している間だけ話せる／話せる状態で押す = ミュート／押したまま VoiceKey のキーを押す = 固定（離しても話せたまま）。
+    /// 通常モードでの、キー 1〜4（前面から見て左から）の役目。"mode" = モード切替、"teams" = Teams のマイク、
+    /// "voice" = 音声入力 Win+H、"none" = 何もしない。同じ役目は 1 つのキーだけ（重なったら後ろのキーを "none" にする）。
     /// </summary>
-    public int TeamsKey { get; set; } = 2;
+    public string[] KeyRolesNormal { get; set; } = { "mode", "teams", "voice", "none" };
 
     /// <summary>
-    /// 通常モードでは Win+H（Windows の音声入力）、発表モードではレーザーポインターのキー。既定は 3。
-    /// 音声入力のランプは「聞き取り中なら点灯」、キーはその逆（開く／閉じる／再開）。
+    /// 発表モードでの役目。"mode"、"teams"、"laser" = レーザーポインター、"pen" = ペン ⇔ 矢印、"none"。
+    /// モード切替のキーは、両モードで同じキー（片方に決めるともう片方も同じになる）。
     /// </summary>
-    public int VoiceKey { get; set; } = 3;
+    public string[] KeyRolesPresentation { get; set; } = { "mode", "teams", "laser", "pen" };
 
-    /// <summary>発表モードでペン ⇔ 矢印のキー（通常モードでは何もしない）。既定は 4。</summary>
-    public int PenKey { get; set; } = 4;
+    /// <summary>
+    /// Teams の「固定」（Teams のキーを押したまま、このキーを押すと、離しても話せたまま）に使うキー。両モード共通。
+    /// "right" = Teams のキーの右隣、"left" = 左隣、"none" = 固定しない。隣のキーに限る。
+    /// </summary>
+    public string TeamsLockKey { get; set; } = "right";
+
+    /// <summary>旧形式（キー 1〜4 の役目を 1 つの並びで持つ）。読み込んだら新形式に移す。書き出さない。</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string[]? KeyRoles { get; set; }
+
+    public static readonly string[] NormalRoleIds = { "none", "mode", "teams", "voice" };
+    public static readonly string[] PresentationRoleIds = { "none", "mode", "teams", "laser", "pen" };
+
+    /// <summary>そのモードでの、キー 1〜4 の役目の並び。</summary>
+    public string[] Roles(bool presentation) => presentation ? KeyRolesPresentation : KeyRolesNormal;
+
+    /// <summary>そのモードでの、キー (1〜4) の役目。範囲外・未設定は "none"。</summary>
+    public string RoleOf(int key, bool presentation)
+    {
+        var r = Roles(presentation);
+        return key >= 1 && key <= 4 && key <= r.Length ? r[key - 1] : "none";
+    }
+
+    /// <summary>そのモードで、その役目を持つキー (1〜4)。無ければ 0。</summary>
+    public int KeyOf(string role, bool presentation)
+    {
+        var r = Roles(presentation);
+        for (var i = 0; i < r.Length && i < 4; i++)
+            if (r[i] == role) return i + 1;
+        return 0;
+    }
+
+    /// <summary>モード切替のキー (1〜4)。両モードで同じ。無ければ 0。</summary>
+    [JsonIgnore] public int ModeKey => KeyOf("mode", false);
+
+    /// <summary>そのモードでの、固定に使うキー (1〜4)。Teams のキーが無い・固定しない・隣が無いときは 0。</summary>
+    public int LockKeyIn(bool presentation)
+    {
+        var t = KeyOf("teams", presentation);
+        if (t == 0) return 0;
+        var k = TeamsLockKey == "right" ? t + 1 : TeamsLockKey == "left" ? t - 1 : 0;
+        return k is >= 1 and <= 4 ? k : 0;
+    }
+
+    private static string[] FixRoles(string[]? input, string[] allowed)
+    {
+        var roles = new string[4];
+        for (var i = 0; i < 4; i++)
+        {
+            var r = i < (input?.Length ?? 0) ? (input![i] ?? "none").Trim().ToLowerInvariant() : "none";
+            roles[i] = Array.IndexOf(allowed, r) >= 0 ? r : "none";
+        }
+        for (var i = 0; i < 4; i++)
+            for (var j = i + 1; j < 4; j++)
+                if (roles[i] != "none" && roles[i] == roles[j]) roles[j] = "none";
+        return roles;
+    }
+
+    /// <summary>旧形式の KeyRoles（"voice" = 通常は Win+H・発表ではレーザー、"pen" = 発表のペン）を、モードごとの形に移す。</summary>
+    public void MigrateOldRoles()
+    {
+        if (KeyRoles == null) return;
+        var normal = new string[4];
+        var pres = new string[4];
+        for (var i = 0; i < 4; i++)
+        {
+            var r = i < KeyRoles.Length ? (KeyRoles[i] ?? "none").Trim().ToLowerInvariant() : "none";
+            normal[i] = r switch { "pen" => "none", _ => r };
+            pres[i] = r switch { "voice" => "laser", _ => r };
+        }
+        KeyRolesNormal = normal;
+        KeyRolesPresentation = pres;
+        KeyRoles = null;
+        Log.Info("旧形式の KeyRoles を、モードごとの形に移しました");
+    }
+
+    /// <summary>値を正しい範囲に直す（キーの役目の長さ・重なり、モード切替のキーを両モードで同じに、固定の指定）。</summary>
+    public void Normalize()
+    {
+        var normal = FixRoles(KeyRolesNormal, NormalRoleIds);
+        var pres = FixRoles(KeyRolesPresentation, PresentationRoleIds);
+
+        // モード切替のキーは両モードで同じ。通常側を優先し、無ければ発表側
+        var m = Array.IndexOf(normal, "mode");
+        if (m < 0) m = Array.IndexOf(pres, "mode");
+        for (var i = 0; i < 4; i++)
+        {
+            if (normal[i] == "mode" && i != m) normal[i] = "none";
+            if (pres[i] == "mode" && i != m) pres[i] = "none";
+        }
+        if (m >= 0) { normal[m] = "mode"; pres[m] = "mode"; }
+
+        KeyRolesNormal = normal;
+        KeyRolesPresentation = pres;
+        var side = (TeamsLockKey ?? "right").Trim().ToLowerInvariant();
+        TeamsLockKey = side is "right" or "left" or "none" ? side : "right";
+        if (PollIntervalMs < 100) PollIntervalMs = 100;
+        if (VoiceAutoCloseSeconds < 0) VoiceAutoCloseSeconds = 0;
+        if (ResendIntervalMs < 200) ResendIntervalMs = 200;
+    }
+
+    private static string FilePath => Path.Combine(AppContext.BaseDirectory, "ptt-pad.json");
+
+    /// <summary>ptt-pad.json に書き出す。書けなければ例外。</summary>
+    public void Save()
+    {
+        Normalize();
+        File.WriteAllText(FilePath, JsonSerializer.Serialize(this, new JsonSerializerOptions { WriteIndented = true }));
+        Log.Info("設定を保存しました");
+    }
+
+    /// <summary>設定ファイルを消して、既定値に戻す（このオブジェクトの中身も既定値にする）。</summary>
+    public void ResetToDefaults()
+    {
+        try { if (File.Exists(FilePath)) File.Delete(FilePath); } catch (Exception ex) { Log.Error("設定ファイルを消せません", ex); }
+        CopyFrom(new Config());
+        Log.Info("設定を既定値に戻しました");
+    }
+
+    /// <summary>他の Config の値を、このオブジェクトに写す（動いている常駐処理が持つオブジェクトを差し替えずに、設定を反映するため）。</summary>
+    public void CopyFrom(Config other)
+    {
+        foreach (var prop in typeof(Config).GetProperties())
+        {
+            if (!prop.CanRead || !prop.CanWrite) continue;
+            var v = prop.GetValue(other);
+            if (v is Array arr) v = arr.Clone();
+            prop.SetValue(this, v);
+        }
+        Normalize();
+    }
 
     /// <summary>音声入力が開いたまま止まっているとき、この秒数で PttPad が自動で閉じる（0 = 閉じない）。</summary>
     public int VoiceAutoCloseSeconds { get; set; } = 30;
@@ -64,16 +191,25 @@ internal sealed class Config
         var cfg = new Config();
         try
         {
-            var path = Path.Combine(AppContext.BaseDirectory, "ptt-pad.json");
+            var path = FilePath;
             if (File.Exists(path))
             {
-                var loaded = JsonSerializer.Deserialize<Config>(File.ReadAllText(path), new JsonSerializerOptions
+                var text = File.ReadAllText(path);
+                var loaded = JsonSerializer.Deserialize<Config>(text, new JsonSerializerOptions
                 {
                     PropertyNameCaseInsensitive = true,
                     ReadCommentHandling = JsonCommentHandling.Skip,
                     AllowTrailingCommas = true,
                 });
-                if (loaded != null) cfg = loaded;
+                if (loaded != null)
+                {
+                    cfg = loaded;
+                    // 新形式の項目が無く、旧形式の KeyRoles があれば移す
+                    var hasNew = text.Contains("KeyRolesNormal", StringComparison.OrdinalIgnoreCase)
+                        || text.Contains("KeyRolesPresentation", StringComparison.OrdinalIgnoreCase);
+                    if (!hasNew) cfg.MigrateOldRoles();
+                    else cfg.KeyRoles = null;
+                }
                 Log.Info("設定ファイルを読み込みました");
             }
         }
@@ -81,23 +217,7 @@ internal sealed class Config
         {
             Log.Error("設定ファイルの読み込みに失敗（既定値を使います）", ex);
         }
-        if (cfg.PollIntervalMs < 100) cfg.PollIntervalMs = 100;
-        cfg.ModeKey = Math.Clamp(cfg.ModeKey, 0, 4);
-        cfg.TeamsKey = Math.Clamp(cfg.TeamsKey, 0, 4);
-        cfg.VoiceKey = Math.Clamp(cfg.VoiceKey, 0, 4);
-        cfg.PenKey = Math.Clamp(cfg.PenKey, 0, 4);
-        var used = new[] { cfg.ModeKey, cfg.TeamsKey, cfg.VoiceKey, cfg.PenKey };
-        for (var i = 0; i < used.Length; i++)
-            for (var j = i + 1; j < used.Length; j++)
-                if (used[i] != 0 && used[i] == used[j])
-                {
-                    Log.Info("キーの役目が重なっているので、既定の割り当て（モード 1 / Teams 2 / 音声・レーザー 3 / ペン 4）にします");
-                    cfg.ModeKey = 1; cfg.TeamsKey = 2; cfg.VoiceKey = 3; cfg.PenKey = 4;
-                    i = used.Length; // 外側も抜ける
-                    break;
-                }
-        if (cfg.VoiceAutoCloseSeconds < 0) cfg.VoiceAutoCloseSeconds = 0;
-        if (cfg.ResendIntervalMs < 200) cfg.ResendIntervalMs = 200;
+        cfg.Normalize();
         return cfg;
     }
 }
