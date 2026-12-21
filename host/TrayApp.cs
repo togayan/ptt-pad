@@ -408,44 +408,111 @@ internal sealed class TrayApp : ApplicationContext
         }, null);
     }
 
-    /// <summary>トレイのアイコン: 丸の色 = Teams（灰 = 通話外、緑 = 話せる、赤 = ミュート中）、右下の四角 = 発表モード、右上の点 = 音声入力が聞き取り中、丸が輪だけ = パッドなし。</summary>
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern bool DestroyIcon(IntPtr handle);
+
+    /// <summary>
+    /// トレイのアイコン。色に頼らず、形と位置で分かるようにする（ON AIR 式: 話せる状態が一番目立つ）。
+    /// Teams: 話せる = 黒い四角に白いマイク（塗りつぶし）／ミュート中 = 斜線の入ったマイクの輪郭／通話外 = 丸の輪郭だけ。
+    /// 右上の黒い丸 = 音声入力が聞き取り中、右下の三角 ▶ = 発表モード、左下の × = パッドが見つからない。
+    /// 明るい・暗いどちらのタスクバーでも見えるよう、黒の線に白い縁を付ける。
+    /// </summary>
     private Icon StatusIcon(PadStatus st)
     {
         var listening = st.Voice == "聞き取り中";
         var key = $"{(st.TeamsMuted == null ? 'n' : st.TeamsMuted == true ? 'm' : 'u')}{(st.Presentation ? 'P' : '-')}{(listening ? 'V' : '-')}{(st.Connected ? 'C' : 'x')}";
         if (_icons.TryGetValue(key, out var cached)) return cached;
-        var color = st.TeamsMuted == null ? Color.Gray : st.TeamsMuted == true ? Color.Crimson : Color.SeaGreen;
-        using var bmp = new Bitmap(16, 16);
+
+        using var bmp = new Bitmap(32, 32);
         using (var g = Graphics.FromImage(bmp))
         {
             g.Clear(Color.Transparent);
             g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
-            if (st.Connected)
+
+            // 黒の線に白い縁を付けて描く
+            void Stroke(Action<Pen> draw, float width)
             {
-                using var b = new SolidBrush(color);
-                g.FillEllipse(b, 1, 1, 14, 14);
+                using var halo = new Pen(Color.White, width + 3) { StartCap = System.Drawing.Drawing2D.LineCap.Round, EndCap = System.Drawing.Drawing2D.LineCap.Round, LineJoin = System.Drawing.Drawing2D.LineJoin.Round };
+                using var ink = new Pen(Color.Black, width) { StartCap = System.Drawing.Drawing2D.LineCap.Round, EndCap = System.Drawing.Drawing2D.LineCap.Round, LineJoin = System.Drawing.Drawing2D.LineJoin.Round };
+                draw(halo);
+                draw(ink);
+            }
+
+            void MicOutline()
+            {
+                Stroke(p => g.DrawArc(p, 8, 9, 16, 14, 0, 180), 2.5f);                  // 受け口
+                Stroke(p => g.DrawLine(p, 16, 23, 16, 27), 2.5f);                       // 柱
+                Stroke(p => g.DrawLine(p, 11, 27, 21, 27), 2.5f);                       // 台
+                using var cap = RoundedRect(11, 3, 10, 16, 5);
+                Stroke(p => g.DrawPath(p, cap), 2.5f);                                  // 本体
+            }
+
+            if (st.TeamsMuted == false)
+            {
+                // 話せる: 黒い四角に白いマイク（塗りつぶし）。一番目立つ
+                using var block = RoundedRect(1, 1, 30, 30, 6);
+                g.FillPath(Brushes.Black, block);
+                using var edge = new Pen(Color.White, 1.5f);
+                g.DrawPath(edge, block);
+                using var white = new Pen(Color.White, 2.5f) { StartCap = System.Drawing.Drawing2D.LineCap.Round, EndCap = System.Drawing.Drawing2D.LineCap.Round };
+                using var cap = RoundedRect(12, 5, 8, 14, 4);
+                g.FillPath(Brushes.White, cap);
+                g.DrawArc(white, 8, 9, 16, 13, 0, 180);
+                g.DrawLine(white, 16, 22, 16, 26);
+                g.DrawLine(white, 12, 26, 20, 26);
+            }
+            else if (st.TeamsMuted == true)
+            {
+                // ミュート中: 斜線の入ったマイクの輪郭
+                MicOutline();
+                Stroke(p => g.DrawLine(p, 26, 4, 6, 28), 3f);
             }
             else
             {
-                using var pen = new Pen(color, 2);
-                g.DrawEllipse(pen, 2, 2, 11, 11);
+                // 通話外: 丸の輪郭だけ
+                Stroke(p => g.DrawEllipse(p, 6, 6, 20, 20), 3f);
             }
+
             if (st.Presentation)
             {
-                g.FillRectangle(Brushes.RoyalBlue, 8, 8, 8, 8);
-                g.DrawRectangle(Pens.White, 8, 8, 7, 7);
+                // 右下の三角 ▶（発表モード）
+                var tri = new[] { new PointF(20, 18), new PointF(31, 24.5f), new PointF(20, 31) };
+                using var halo = new Pen(Color.White, 3f) { LineJoin = System.Drawing.Drawing2D.LineJoin.Round };
+                g.DrawPolygon(halo, tri);
+                g.FillPolygon(Brushes.Black, tri);
             }
             if (listening)
             {
-                g.FillEllipse(Brushes.Gold, 9, 0, 7, 7);
-                g.DrawEllipse(Pens.White, 9, 0, 6, 6);
+                // 右上の丸（音声入力が聞き取り中）
+                using var halo = new Pen(Color.White, 2.5f);
+                g.DrawEllipse(halo, 21.5f, 0.5f, 9, 9);
+                g.FillEllipse(Brushes.Black, 22, 1, 8, 8);
+            }
+            if (!st.Connected)
+            {
+                // 左下の ×（パッドが見つからない）
+                Stroke(p => g.DrawLine(p, 2, 20, 11, 29), 2.5f);
+                Stroke(p => g.DrawLine(p, 11, 20, 2, 29), 2.5f);
             }
         }
         var h = bmp.GetHicon();
-        using var tmp = Icon.FromHandle(h);
-        var icon = (Icon)tmp.Clone();
+        Icon icon;
+        using (var tmp = Icon.FromHandle(h)) icon = (Icon)tmp.Clone();
+        DestroyIcon(h);
         _icons[key] = icon;
         return icon;
+    }
+
+    private static System.Drawing.Drawing2D.GraphicsPath RoundedRect(float x, float y, float w, float h, float r)
+    {
+        var path = new System.Drawing.Drawing2D.GraphicsPath();
+        var d = r * 2;
+        path.AddArc(x, y, d, d, 180, 90);
+        path.AddArc(x + w - d, y, d, d, 270, 90);
+        path.AddArc(x + w - d, y + h - d, d, d, 0, 90);
+        path.AddArc(x, y + h - d, d, d, 90, 90);
+        path.CloseFigure();
+        return path;
     }
 
     private void RunDiagnose(string label)
