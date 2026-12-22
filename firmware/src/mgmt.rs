@@ -7,16 +7,25 @@
 //!   0x10 BEGIN   [size u32 LE, crc32 u32 LE] → 受け取りを始める（それまでの受け取りは捨てる）
 //!   0x11 DATA    [offset u32 LE, len u8, データ(最大 56 バイト)] → 4096 バイトごと（と最後）に
 //!                [0x11, 0, 受け取り済みのバイト数 u32 LE] を返す。順番が違えば [0x11, 4, 期待する offset]
-//!   0x12 FINISH  → 全体の CRC32 と先頭のベクターを確かめ、入れ替えを予約して再起動する（返事は先に返す）
+//!   0x14 SIG     [番号 0 か 1, 32 バイト] → 署名（ed25519, 64 バイト）の前半と後半。FINISH の前に両方送る
+//!   0x12 FINISH  → 全体の CRC32、先頭のベクター、署名を確かめ、入れ替えを予約して再起動する（返事は先に返す）
 //!   0x13 ABORT   → 受け取りを捨てる
 //!
+//! 署名: 送ったイメージ全体（4 バイトの倍数にそろえたもの）の SHA-512 を、update-pubkey.hex の公開鍵で検証する
+//! （embassy-boot の ed25519 検証と同じ方式）。署名が無い・合わないものは、入れ替えを予約しない
+//! ＝ブートローダーは、署名の確認を通ったものしか入れ替えない（予約できるのは、このファームだけ）。
+//!
 //! 状態: 0 成功, 1 いまは受け付けない（入れ替え待ちなど）, 2 引数が不正, 3 フラッシュのエラー,
-//!       4 順番が違う, 5 CRC が合わない, 6 ファームとして不正（先頭のベクターがおかしい）
+//!       4 順番が違う, 5 CRC が合わない, 6 ファームとして不正（先頭のベクターがおかしい）,
+//!       7 署名が無い・合わない, 8 公開鍵が未設定（ファームに署名の鍵が入っていない）
 //!
 //! 書いた新しいファームは、再起動するとブートローダーが ACTIVE と入れ替える。新しいファームが起動して数秒動いて
 //! mark_booted を呼ばなければ、次の起動でブートローダーが元のファームに戻す（ウォッチドッグの再起動も同じ扱い）。
 
+use core::cell::RefCell;
+
 use embassy_boot_rp::{AlignedBuffer, BlockingFirmwareState, FirmwareUpdaterConfig, State};
+use embassy_rp::watchdog::Watchdog;
 use embassy_time::{with_timeout, Duration, Timer};
 use embassy_usb::class::hid::{HidReader, HidWriter};
 use embassy_usb_driver::Driver;
@@ -33,7 +42,10 @@ pub const MGMT_DESCRIPTOR: &[u8] = &[
     0xc0,
 ];
 
-pub const PROTOCOL: u8 = 1;
+pub const PROTOCOL: u8 = 2;
+
+/// 更新の署名を確かめる公開鍵（build.rs が update-pubkey.hex から作る）。
+static UPDATE_PUBKEY: [u8; 32] = *include_bytes!(concat!(env!("OUT_DIR"), "/update_pubkey.bin"));
 /// ACTIVE 領域の大きさ（memory.x の FLASH と同じ値）。これより大きいファームは受け取らない。
 pub const ACTIVE_SIZE: u32 = 128 * 1024;
 /// ACTIVE 領域の先頭アドレス（memory.x の FLASH の ORIGIN と同じ値）。
@@ -101,12 +113,21 @@ const ST_FLASH: u8 = 3;
 const ST_ORDER: u8 = 4;
 const ST_CRC: u8 = 5;
 const ST_IMAGE: u8 = 6;
+const ST_SIG: u8 = 7;
+const ST_NOKEY: u8 = 8;
+
+/// 公開鍵が設定されているか。全部 0 は「未設定」（ed25519 としては 0 も有効な点で、弱い鍵になるので、必ずここで断る）。
+fn key_set() -> bool {
+    UPDATE_PUBKEY.iter().any(|&b| b != 0) && salty::PublicKey::try_from(&UPDATE_PUBKEY).is_ok()
+}
 
 /// 管理用 HID の処理。戻らない。
 pub async fn run<'d, D, DFU, STATE>(
     mut reader: HidReader<'d, D, 64>,
     mut writer: HidWriter<'d, D, 64>,
     config: FirmwareUpdaterConfig<DFU, STATE>,
+    watchdog: &RefCell<Watchdog>,
+    wd_timeout: Duration,
 ) -> !
 where
     D: Driver<'d>,
@@ -126,6 +147,8 @@ where
     let mut received: u32 = 0; // 受け取ったバイト数
     let mut flushed: u32 = 0; // DFU に書き終えたバイト数
     let mut active = false;
+    let mut sig = [0u8; 64];
+    let mut sig_have: u8 = 0;
     let mut blk = [0u8; BLOCK];
     let mut blk_len: usize = 0;
 
@@ -148,7 +171,8 @@ where
                 resp[3] = FW_INFO[8];
                 resp[4] = FW_INFO[9];
                 resp[5] = FW_INFO[10];
-                resp[6] = 1; // bit0: ブートローダー配下で動いている（更新できる）
+                // bit0: ブートローダー配下で動いている, bit1: 署名の公開鍵が入っている（無いと更新を受け付けない）
+                resp[6] = 1 | if key_set() { 2 } else { 0 };
                 resp[7..11].copy_from_slice(&ACTIVE_SIZE.to_le_bytes());
                 resp[11] = match fstate.get_state() {
                     Ok(State::Boot) => 0,
@@ -171,6 +195,7 @@ where
                     received = 0;
                     flushed = 0;
                     blk_len = 0;
+                    sig_have = 0;
                     active = true;
                     ST_OK
                 };
@@ -207,6 +232,18 @@ where
                     }
                 }
             }
+            0x14 if n >= 34 => {
+                let part = buf[1] as usize;
+                if !active {
+                    resp[1] = ST_BUSY;
+                } else if part > 1 {
+                    resp[1] = ST_ARGS;
+                } else {
+                    sig[part * 32..part * 32 + 32].copy_from_slice(&buf[2..34]);
+                    sig_have |= 1 << part;
+                    resp[1] = ST_OK;
+                }
+            }
             0x12 => {
                 resp[1] = if !active || received != size || blk_len != 0 {
                     ST_ORDER
@@ -214,6 +251,18 @@ where
                     ST_IMAGE
                 } else if !crc_ok(&mut dfu, size, crc) {
                     ST_CRC
+                } else if sig_have != 3 {
+                    ST_SIG
+                } else if !key_set() {
+                    ST_NOKEY
+                } else if {
+                    // 署名の計算は、数秒かかるかもしれない。その間だけウォッチドッグを止める（終わったら動かし直す）
+                    watchdog.borrow_mut().stop();
+                    let ok = sig_ok(&mut dfu, size, &sig);
+                    watchdog.borrow_mut().start(wd_timeout);
+                    !ok
+                } {
+                    ST_SIG
                 } else if fstate.mark_updated().is_err() {
                     ST_FLASH
                 } else {
@@ -266,4 +315,28 @@ fn crc_ok<DFU: ReadNorFlash>(dfu: &mut DFU, size: u32, expect: u32) -> bool {
         off += n as u32;
     }
     c == expect
+}
+
+/// DFU に置いたイメージ全体の SHA-512 に対する署名を、公開鍵で確かめる（embassy-boot の ed25519 検証と同じ方式）。
+fn sig_ok<DFU: ReadNorFlash>(dfu: &mut DFU, size: u32, sig: &[u8; 64]) -> bool {
+    if !key_set() {
+        return false;
+    }
+    let Ok(public_key) = salty::PublicKey::try_from(&UPDATE_PUBKEY) else {
+        return false;
+    };
+    let Ok(signature) = salty::Signature::try_from(sig);
+    let mut h = salty::Sha512::new();
+    let mut off = 0u32;
+    let mut b = [0u8; 256];
+    while off < size {
+        let n = core::cmp::min(256, (size - off) as usize);
+        if dfu.read(off, &mut b[..n]).is_err() {
+            return false;
+        }
+        h.update(&b[..n]);
+        off += n as u32;
+    }
+    let digest: [u8; 64] = h.finalize();
+    public_key.verify(&digest, &signature).is_ok()
 }

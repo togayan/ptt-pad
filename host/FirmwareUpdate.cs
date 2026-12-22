@@ -11,7 +11,7 @@ namespace PttPad;
 internal enum FwKind { Unknown, Legacy, Outdated, Current, Newer, NoBundle }
 
 /// <summary>パッドのファームの状態（同梱のファームと比べた結果）。色に頼らず、記号と文で表す。</summary>
-internal sealed record FwStatus(FwKind Kind, FwVersion? Device, FwVersion? Bundled)
+internal sealed record FwStatus(FwKind Kind, FwVersion? Device, FwVersion? Bundled, bool KeyMissing = false)
 {
     /// <summary>古い（更新したほうがよい）か。</summary>
     public bool NeedsUpdate => Kind is FwKind.Legacy or FwKind.Outdated;
@@ -19,6 +19,7 @@ internal sealed record FwStatus(FwKind Kind, FwVersion? Device, FwVersion? Bundl
     public string Text => Kind switch
     {
         FwKind.Legacy => "⚠ ファームが古いです（PC からの更新に未対応の版）。初回だけ書き込みモードでの書き込みが必要です",
+        FwKind.Outdated when KeyMissing => $"⚠ ファームが古いです（{Device}）。署名の鍵が入っていない版なので、PC からは更新できません（ケースを開けて BOOTSEL で書き込み）",
         FwKind.Outdated => $"⚠ ファームが古いです（{Device} → 同梱の {Bundled} に更新できます）",
         FwKind.Current => $"✔ ファームは最新です（{Device}）",
         FwKind.Newer => $"ファーム {Device}（同梱の {Bundled} より新しい版です）",
@@ -42,9 +43,9 @@ internal static class FirmwareUpdate
         }
         // 管理用の窓口が無い（または答えない）= 更新に未対応の古い版
         if (info == null) return new FwStatus(FwKind.Legacy, null, bundle?.Version);
-        if (bundle == null) return new FwStatus(FwKind.NoBundle, info.Version, null);
+        if (bundle == null) return new FwStatus(FwKind.NoBundle, info.Version, null, !info.KeySet);
         var c = info.Version.CompareTo(bundle.Version);
-        return new FwStatus(c < 0 ? FwKind.Outdated : c == 0 ? FwKind.Current : FwKind.Newer, info.Version, bundle.Version);
+        return new FwStatus(c < 0 ? FwKind.Outdated : c == 0 ? FwKind.Current : FwKind.Newer, info.Version, bundle.Version, !info.KeySet);
     }
 
     public static void Run(TrayApp app, IWin32Window? owner)
@@ -67,9 +68,14 @@ internal static class FirmwareUpdate
             st = Check(app.Config, bundle, attempts: 2);
         }
 
-        if (st.Kind == FwKind.Legacy)
+        if (st.Kind == FwKind.Legacy || st.KeyMissing)
         {
-            FirstFlashGuide(app.Config, owner);
+            FirstFlashGuide(owner, st.KeyMissing);
+            return;
+        }
+        if (bundle.Signature == null)
+        {
+            MessageBox.Show(owner, $"同梱のファームの署名（firmware\\{FirmwareBundle.SignatureFileName}）が見つかりません。署名のないファームは、ptt-pad が受け付けません。\nリリースの zip を展開したフォルダのまま使ってください。", "ptt-pad");
             return;
         }
 
@@ -86,29 +92,18 @@ internal static class FirmwareUpdate
         app.RefreshFirmware();
     }
 
-    /// <summary>古い版（更新機能なし）のとき: 初回だけ、書き込みモードで UF2 を書く案内。</summary>
-    private static void FirstFlashGuide(Config cfg, IWin32Window? owner)
+    /// <summary>古い版（更新機能なし）や、署名の鍵が入っていない版のとき: ケースを開けて BOOTSEL ボタンで UF2 を書く案内。</summary>
+    private static void FirstFlashGuide(IWin32Window? owner, bool keyMissing)
     {
+        var why = keyMissing ? "署名の鍵が入っていないため、PC からは更新できません。" : "PC からの更新に未対応の古い版です。";
         var uf2 = Path.Combine(FirmwareBundle.Dir, FirmwareBundle.FirstFlashFileName);
-        if (!File.Exists(uf2))
-        {
-            MessageBox.Show(owner, $"このファームは PC からの更新に未対応です。初回だけ、書き込みモードで UF2 を書き込みます。\nただし、PttPad のフォルダに firmware\\{FirmwareBundle.FirstFlashFileName} が見つかりません。リリースの zip を展開したフォルダのまま使ってください。", "ptt-pad");
-            return;
-        }
+        var have = File.Exists(uf2);
         var ans = MessageBox.Show(owner,
-            "このファームは、PC からの更新に未対応の古い版です。\n初回だけ、書き込みモードで UF2 を書き込みます。\n\n1. 「はい」で、ptt-pad を書き込みモードにします（RPI-RP2 ドライブが出ます）\n2. 開くフォルダの " + FirmwareBundle.FirstFlashFileName + " を、そのドライブにコピーします\n   （書き込みが終わると、自動で再起動します）\n\n以降の更新は、この画面から（ドライブは出ません）。\n\n書き込みモードにしますか？",
-            "ptt-pad", MessageBoxButtons.YesNo, MessageBoxIcon.Question);
-        if (ans != DialogResult.Yes) return;
-        bool ok;
-        using (var hid = new HidLed(cfg.VendorId, cfg.ProductId))
-        {
-            ok = hid.SendBootsel();
-        }
-        if (!ok)
-        {
-            MessageBox.Show(owner, "命令を送れませんでした。ケースを開けて、BOOTSEL ボタンを押しながら USB をつないでください。", "ptt-pad");
-        }
-        OpenFirmwareFolder();
+            $"この ptt-pad のファームは、{why}\n初回（と、ブートローダーが壊れたとき）だけ、ケースを開けて基板の BOOTSEL ボタンで書き込みます。\nソフトから書き込みモードに入る方法は、安全のため用意していません。\n\n"
+            + "1. 基板の BOOTSEL ボタンを押したまま、USB で PC につなぐ\n2. RPI-RP2 というドライブが出たら、ボタンを離す\n3. " + FirmwareBundle.FirstFlashFileName + " を、そのドライブにコピーする（自動で再起動します）\n\n"
+            + (have ? "firmware フォルダを開きますか？" : $"（firmware\\{FirmwareBundle.FirstFlashFileName} が見つかりません。リリースの zip を展開したフォルダのまま使ってください）"),
+            "ptt-pad", have ? MessageBoxButtons.YesNo : MessageBoxButtons.OK, MessageBoxIcon.Information);
+        if (have && ans == DialogResult.Yes) OpenFirmwareFolder();
     }
 
     internal static void OpenFirmwareFolder()
@@ -181,7 +176,7 @@ internal static class FirmwareUpdate
                     Finish("ptt-pad の管理用の窓口を開けません。つなぎ直して、やり直してください。");
                     return;
                 }
-                error = pm.Update(_bundle.Image, (step, pct) => Ui(() =>
+                error = pm.Update(_bundle.Image, _bundle.Signature!, (step, pct) => Ui(() =>
                 {
                     _bar.Value = Math.Clamp(pct, 0, 100);
                     _label.Text = step == PadManager.UpdateStep.Sending ? $"ptt-pad に送っています… {pct}%" : "確認して、入れ替えを予約しています…";

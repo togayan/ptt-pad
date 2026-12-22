@@ -597,28 +597,6 @@ internal sealed class TrayApp : ApplicationContext
         });
     }
 
-    /// <summary>ptt-pad を書き込みモード（USB ブートローダー、UF2 ドライブが出る状態）で再起動する。</summary>
-    internal static int RunBootsel(Config cfg, bool confirm)
-    {
-        if (confirm)
-        {
-            var ans = MessageBox.Show(
-                "ptt-pad を書き込みモード（USB ブートローダー）で再起動します。\nRPI-RP2 ドライブが出たら、UF2 をコピーしてください。\n（ptt-pad は、書き込みが終わるまでキーとして使えません）\n\n実行しますか？",
-                "ptt-pad", MessageBoxButtons.YesNo, MessageBoxIcon.Question);
-            if (ans != DialogResult.Yes) return 1;
-        }
-        bool ok;
-        using (var hid = new HidLed(cfg.VendorId, cfg.ProductId))
-        {
-            ok = hid.SendBootsel();
-        }
-        MessageBox.Show(
-            ok ? "命令を送りました。数秒後に RPI-RP2 のドライブが出ます。\n出ないときは、ファームがこの命令に対応していません（BOOTSEL ボタンで入れてください）。"
-               : "ptt-pad が見つからないか、送れませんでした。",
-            "ptt-pad");
-        return ok ? 0 : 1;
-    }
-
     internal static void OpenFolder()
     {
         try

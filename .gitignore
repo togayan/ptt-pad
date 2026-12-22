@@ -27,3 +27,7 @@ rustc-ice-*.txt
 bin/
 obj/
 out/
+
+# 更新用の署名の秘密鍵（絶対にコミットしない）
+*.key
+ptt-pad-signing*

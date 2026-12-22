@@ -6,7 +6,7 @@ using System.Threading.Tasks;
 namespace PttPad;
 
 /// <summary>ファームが答えた、バージョンなどの情報。</summary>
-internal sealed record FwInfo(int Protocol, FwVersion Version, bool CanUpdate, uint MaxSize, int SwapState);
+internal sealed record FwInfo(int Protocol, FwVersion Version, bool CanUpdate, bool KeySet, uint MaxSize, int SwapState);
 
 /// <summary>
 /// ptt-pad の管理用 HID（usage page 0xFF01, 64 バイト）。バージョンの確認と、新しいファームを送って入れ替える。
@@ -82,13 +82,13 @@ internal sealed class PadManager : IDisposable
     {
         var r = Transact(new byte[] { 0x01 }, 1500);
         if (r == null || r[1] != 0) return null;
-        return new FwInfo(r[2], new FwVersion(r[3], r[4], r[5]), (r[6] & 1) != 0, BitConverter.ToUInt32(r, 7), r[11]);
+        return new FwInfo(r[2], new FwVersion(r[3], r[4], r[5]), (r[6] & 1) != 0, (r[6] & 2) != 0, BitConverter.ToUInt32(r, 7), r[11]);
     }
 
     public enum UpdateStep { Sending, Finishing }
 
     /// <summary>新しいファームを送って、入れ替えを予約する（成功すると、ptt-pad が再起動して入れ替える）。失敗したら理由を返す。</summary>
-    public string? Update(byte[] image, Action<UpdateStep, int> progress, CancellationToken ct)
+    public string? Update(byte[] image, byte[] signature, Action<UpdateStep, int> progress, CancellationToken ct)
     {
         // 4 バイトの倍数にそろえる（ファーム側の決まり）。足した 0xFF は、フラッシュの消した状態と同じ
         var padded = image;
@@ -138,7 +138,19 @@ internal sealed class PadManager : IDisposable
         }
 
         progress(UpdateStep.Finishing, 100);
-        r = Transact(new byte[] { 0x12 }, 8000);
+        // 署名（64 バイトを 32 バイトずつ 2 回）
+        for (var part = 0; part < 2; part++)
+        {
+            var sp = new byte[34];
+            sp[0] = 0x14;
+            sp[1] = (byte)part;
+            Array.Copy(signature, part * 32, sp, 2, 32);
+            r = Transact(sp, 3000);
+            if (r == null) return "ptt-pad から返事がありません（署名の送信）。";
+            if (r[1] != 0) return Reason(r[1], "署名を送れません");
+        }
+        // 署名の確認は数秒かかることがある
+        r = Transact(new byte[] { 0x12 }, 30000);
         if (r == null) return "ptt-pad から返事がありません（仕上げ）。";
         if (r[1] != 0) return Reason(r[1], "仕上げに失敗しました");
         return null;
@@ -152,6 +164,8 @@ internal sealed class PadManager : IDisposable
         4 => "送る順番が合いません",
         5 => "送った内容の確認（CRC）が合いません",
         6 => "ファームの形が合いません",
+        7 => "署名が無い、または合いません。入れ替えは予約しませんでした",
+        8 => "ptt-pad のファームに署名の鍵が入っていないため、PC からは更新できません。ケースを開けて BOOTSEL ボタンで書き込んでください",
         _ => $"状態 {status}",
     } + "）。";
 }

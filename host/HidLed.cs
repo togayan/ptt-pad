@@ -84,25 +84,6 @@ internal sealed class HidLed : IDisposable
         return true;
     }
 
-    /// <summary>書き込みモード（USB ブートローダー）へ再起動する命令。LED の値 (0..3) には現れない並び。</summary>
-    private static readonly byte[] BootCommand = { 0xB0, 0x07, 0xF0, 0xA5 };
-
-    /// <summary>ptt-pad を書き込みモード（UF2 ドライブが出る状態）で再起動させる。送れたら true。</summary>
-    public bool SendBootsel()
-    {
-        if (!EnsureOpen()) return false;
-        var buf = new byte[Math.Max(_outputLength, 5)];
-        for (var i = 0; i < BootCommand.Length; i++) buf[1 + i] = BootCommand[i];
-        if (!WriteFile(_handle!, buf, (uint)buf.Length, out _, IntPtr.Zero))
-        {
-            Log.Info($"書き込みモード命令の送信に失敗 (Win32 エラー {Marshal.GetLastWin32Error()})");
-            Close();
-            return false;
-        }
-        Log.Info("書き込みモード命令を送りました");
-        return true;
-    }
-
     public void Close()
     {
         Interlocked.Increment(ref _gen);

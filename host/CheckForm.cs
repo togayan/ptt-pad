@@ -83,15 +83,13 @@ internal sealed class CheckForm : Form
         }
 
         // 上級者向け: ファームの更新と、書き込みモード（めったに使わない）
-        var adv = new GroupBox { Left = 12, Top = 324, Width = 616, Height = 114, Text = "上級者向け: ファーム" };
+        var adv = new GroupBox { Left = 12, Top = 324, Width = 616, Height = 114, Text = "ファーム" };
         _fwLabel.SetBounds(10, 20, 596, 36);
         var update = new Button { Left = 10, Top = 64, Width = 150, Height = 28, Text = "ファームを更新…" };
         update.Click += (_, _) => FirmwareUpdate.Run(_app, this);
-        var boot = new Button { Left = 168, Top = 64, Width = 200, Height = 28, Text = "書き込みモード（BOOTSEL）にする…" };
-        boot.Click += (_, _) => TrayApp.RunBootsel(_cfg, confirm: true);
-        var folder = new Button { Left = 376, Top = 64, Width = 150, Height = 28, Text = "firmware フォルダを開く" };
+        var folder = new Button { Left = 168, Top = 64, Width = 190, Height = 28, Text = "firmware フォルダを開く" };
         folder.Click += (_, _) => FirmwareUpdate.OpenFirmwareFolder();
-        adv.Controls.AddRange(new Control[] { _fwLabel, update, boot, folder });
+        adv.Controls.AddRange(new Control[] { _fwLabel, update, folder });
         Controls.Add(adv);
 
         _timer.Tick += (_, _) => Tick();

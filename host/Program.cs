@@ -9,7 +9,6 @@ internal static class Program
     /// <summary>
     /// 使い方:
     ///   PttPad.exe                      タスクトレイに常駐して動く
-    ///   PttPad.exe --bootsel [--yes]    ptt-pad を書き込みモード（UF2 ドライブが出る状態）で再起動する
     ///   PttPad.exe --diagnose [ラベル]  診断ファイルを 1 回書き出して終了（--raw で名前を全部出す）
     ///   PttPad.exe --diagnose-voicetyping [ラベル] [--probe | --guided | --watch 秒数] [--interval 秒] [--raw]
     ///                                   Windows の音声入力（Win+H）パネルの診断（読むだけ）
@@ -18,11 +17,6 @@ internal static class Program
     private static int Main(string[] args)
     {
         var cfg = Config.Load();
-
-        if (Array.IndexOf(args, "--bootsel") >= 0)
-        {
-            return TrayApp.RunBootsel(cfg, confirm: Array.IndexOf(args, "--yes") < 0);
-        }
 
         if (Array.IndexOf(args, "--diagnose-voicetyping") >= 0)
         {

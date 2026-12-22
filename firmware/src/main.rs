@@ -6,8 +6,8 @@
 //!   変化したときと、1 秒ごとに送る。
 //! - 出力レポート (PC → ボード, 4 バイト): キー1..キー4 の LED の動作
 //!     0 = 消灯, 1 = 点灯, 2 = ゆっくり点滅 (1 Hz), 3 = 速い点滅 (4 Hz)
-//! 書き込みモード命令: 出力レポートが [0xB0, 0x07, 0xF0, 0xA5] のとき、USB ブートローダー（UF2 ドライブ）へ再起動する。
-//!   LED の値は 0..3 なので、0xB0 などを含む普通の LED 指示とは取り違えない（ケースを開けて BOOTSEL を押す代わり）。
+//! 書き込みモード（BOOTSEL）へ入る命令は無い。入るのは、基板の BOOTSEL ボタンを押しながら USB をつないだときだけ。
+//!   PC のソフトからは、署名付きの更新（mgmt.rs）だけ受け付ける。
 //! PC から最初の出力レポートが来るまでは、押している間そのキーの LED が点く（ハードの確認用）。
 //! 役目（Teams のミュートなど）は PC 側のソフトが決める。ボード上の LED (GP25) は使わない。
 //!
@@ -79,10 +79,6 @@ static LED_MODE: [AtomicU8; KEY_COUNT] = [
 ];
 /// PC から出力レポートを受け取ったか。false の間は「押している間だけ点灯」（ローカルエコー）。
 static HOST_CONTROL: AtomicBool = AtomicBool::new(false);
-/// 書き込みモード（USB ブートローダー）へ入る命令。LED の値 (0..3) には現れない値の並び。
-const BOOT_COMMAND: [u8; 4] = [0xB0, 0x07, 0xF0, 0xA5];
-/// 書き込みモード命令を受けた。
-static BOOT_REQUEST: AtomicBool = AtomicBool::new(false);
 /// いま押されているキーのビットマスク（デバウンス後）。
 static PRESSED: AtomicU8 = AtomicU8::new(0);
 
@@ -108,11 +104,7 @@ struct LedHandler;
 
 impl RequestHandler for LedHandler {
     fn set_report(&mut self, _id: ReportId, data: &[u8]) -> OutResponse {
-        if data == BOOT_COMMAND {
-            BOOT_REQUEST.store(true, Ordering::Relaxed);
-            return OutResponse::Accepted;
-        }
-        // LED の値は 0..3 だけ。それ以外を含むレポートは無視する（ほかの命令の取り違えを防ぐ）
+        // LED の値は 0..3 だけ。それ以外を含むレポートは無視する
         if data.iter().take(KEY_COUNT).any(|&m| m > MODE_BLINK_FAST) {
             return OutResponse::Accepted;
         }
@@ -134,8 +126,9 @@ async fn main(_spawner: Spawner) {
     let mut bootsel = p.BOOTSEL;
 
     // ブートローダーが入れたウォッチドッグを、このファームの設定で引き継ぐ（led_fut で定期的に feed する）
-    let mut watchdog = Watchdog::new(p.WATCHDOG);
-    watchdog.start(WATCHDOG_TIMEOUT);
+    let mut wd = Watchdog::new(p.WATCHDOG);
+    wd.start(WATCHDOG_TIMEOUT);
+    let watchdog = RefCell::new(wd);
 
     // 更新用のフラッシュ（DFU 領域と、入れ替えの状態の領域）
     let flash = Flash::<_, Blocking, FLASH_SIZE>::new_blocking(p.FLASH);
@@ -268,7 +261,7 @@ async fn main(_spawner: Spawner) {
         }
     };
 
-    let mgmt_fut = mgmt::run(mgmt_reader, mgmt_writer, updater_config);
+    let mgmt_fut = mgmt::run(mgmt_reader, mgmt_writer, updater_config, &watchdog, WATCHDOG_TIMEOUT);
 
     // --- LED: 起動時に左から右へ順番に点灯し、あとは PC の指示（最初の指示が来るまでは押している間だけ点灯） ---
     let led_fut = async {
@@ -276,21 +269,10 @@ async fn main(_spawner: Spawner) {
             set_led(led, true);
             Timer::after_millis(120).await;
             set_led(led, false);
-            watchdog.feed(WATCHDOG_TIMEOUT);
+            watchdog.borrow_mut().feed(WATCHDOG_TIMEOUT);
         }
         loop {
-            watchdog.feed(WATCHDOG_TIMEOUT);
-            if BOOT_REQUEST.load(Ordering::Relaxed) {
-                // 全部点灯して、USB の応答が返る時間を置いてから、ブートローダーへ
-                for led in leds.iter_mut() {
-                    set_led(led, true);
-                }
-                Timer::after_millis(200).await;
-                embassy_rp::rom_data::reset_to_usb_boot(0, 0);
-                loop {
-                    Timer::after_millis(1000).await; // ここには戻らない
-                }
-            }
+            watchdog.borrow_mut().feed(WATCHDOG_TIMEOUT);
             let now = now_ms();
             let pressed = PRESSED.load(Ordering::Relaxed);
             let host = HOST_CONTROL.load(Ordering::Relaxed);

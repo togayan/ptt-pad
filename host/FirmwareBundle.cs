@@ -21,13 +21,18 @@ internal sealed class FirmwareBundle
 
     public static string Dir => Path.Combine(AppContext.BaseDirectory, "firmware");
 
+    public const string SignatureFileName = "ptt-pad-app.sig";
+
     public byte[] Image { get; }
     public FwVersion Version { get; }
+    /// <summary>更新用の署名（ed25519、64 バイト）。無い・長さが違うときは null（その場合は送っても受け付けられない）。</summary>
+    public byte[]? Signature { get; }
 
-    private FirmwareBundle(byte[] image, FwVersion version)
+    private FirmwareBundle(byte[] image, FwVersion version, byte[]? signature)
     {
         Image = image;
         Version = version;
+        Signature = signature;
     }
 
     /// <summary>同梱のファームを読む。無い・読めない・バージョンが見つからないときは null。</summary>
@@ -39,7 +44,15 @@ internal sealed class FirmwareBundle
             if (!File.Exists(path)) return null;
             var data = File.ReadAllBytes(path);
             var v = FindVersion(data);
-            return v == null ? null : new FirmwareBundle(data, v.Value);
+            if (v == null) return null;
+            byte[]? sig = null;
+            var sigPath = Path.Combine(Dir, SignatureFileName);
+            if (File.Exists(sigPath))
+            {
+                var b = File.ReadAllBytes(sigPath);
+                if (b.Length == 64) sig = b;
+            }
+            return new FirmwareBundle(data, v.Value, sig);
         }
         catch (Exception ex)
         {

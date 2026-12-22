@@ -60,6 +60,24 @@ jobs:
           mkdir -p dist-fw
           cp fw/ptt-pad-first-flash.uf2 "dist-fw/ptt-pad-first-flash-$TAG.uf2"
           cp fw/ptt-pad-app.bin "dist-fw/ptt-pad-app-$TAG.bin"
+      # 署名（リリースでは必須。秘密鍵は Secrets の PTT_PAD_SIGNING_KEY）
+      - name: Sign app image
+        env:
+          PTT_PAD_SIGNING_KEY: ${{ secrets.PTT_PAD_SIGNING_KEY }}
+        run: |
+          if [ -z "$PTT_PAD_SIGNING_KEY" ]; then
+            echo "Secrets の PTT_PAD_SIGNING_KEY がありません（docs/firmware-update.md）" >&2
+            exit 1
+          fi
+          out=$(python3 -I tools/sign_image.py sign fw/ptt-pad-app.bin --key-env PTT_PAD_SIGNING_KEY --out fw/ptt-pad-app.sig)
+          # 秘密鍵の公開鍵が、ファームに入れた firmware/update-pubkey.hex と同じことを確かめる（違うと、署名しても受け付けられない）
+          pub=$(printf '%s' "$out" | sed 's/.*公開鍵 //')
+          want=$(grep -v '^#' firmware/update-pubkey.hex | tr -d '[:space:]')
+          if [ "$pub" != "$want" ]; then
+            echo "署名の鍵と firmware/update-pubkey.hex が一致しません" >&2
+            exit 1
+          fi
+          cp fw/ptt-pad-app.sig "dist-fw/ptt-pad-app-$TAG.sig"
       # Releases に添付する分
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
