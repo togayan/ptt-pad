@@ -37,6 +37,7 @@ jobs:
         working-directory: firmware
         run: cargo build --release --locked
 
+      # ここでは署名しない（署名の鍵はリリースの sign ジョブだけが使う）。この .bin は、ptt-pad に更新として受け付けられない
       # ELF から、初回に書く UF2（ブートローダー + ファーム）と、PC からの更新に使う .bin を作る
       - name: Make images
         run: |
@@ -45,22 +46,10 @@ jobs:
             firmware/target/thumbv6m-none-eabi/release/ptt-pad
           python3 -I tools/elf2image.py bin ptt-pad-app.bin firmware/target/thumbv6m-none-eabi/release/ptt-pad
 
-      # 署名（秘密鍵は Secrets の PTT_PAD_SIGNING_KEY。無いとき、例えばフォークからの PR では、署名なしで続ける）
-      - name: Sign app image
-        env:
-          PTT_PAD_SIGNING_KEY: ${{ secrets.PTT_PAD_SIGNING_KEY }}
-        run: |
-          if [ -n "$PTT_PAD_SIGNING_KEY" ]; then
-            python3 -I tools/sign_image.py sign ptt-pad-app.bin --key-env PTT_PAD_SIGNING_KEY --out ptt-pad-app.sig
-          else
-            echo "::warning::PTT_PAD_SIGNING_KEY が無いので、署名していません（この .bin は、ptt-pad に更新として受け付けられません）"
-          fi
-
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: ptt-pad-firmware
           path: |
             ptt-pad-first-flash.uf2
             ptt-pad-app.bin
-            ptt-pad-app.sig
           if-no-files-found: error

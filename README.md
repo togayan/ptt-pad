@@ -38,7 +38,7 @@ docs/      調査メモ
 1. GitHub のこのリポジトリの **Actions** タブを開く
 2. 一番上（最新）の `build-uf2` の実行をクリック
 3. 下の **Artifacts** にある `ptt-pad-firmware` をクリックして zip をダウンロード
-4. zip を展開すると `ptt-pad-first-flash.uf2`（初回用）、`ptt-pad-app.bin`（更新用）、`ptt-pad-app.sig`（その署名。リポジトリの Secrets に署名鍵があるときだけ）が出てきます
+4. zip を展開すると `ptt-pad-first-flash.uf2`（初回用）と `ptt-pad-app.bin`（更新用）が出てきます。Actions の成果物は署名なしなので、この `.bin` は ptt-pad に更新として受け付けられません。署名付きの `ptt-pad-app.sig` は、リリース（zip と Releases）にだけ入ります
 
 （ダウンロードにはGitHubへのログインが必要です。緑のチェックが付いた実行を選んでください。）
 

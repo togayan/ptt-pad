@@ -44,17 +44,39 @@ PC から送った更新は、**署名付きのものだけ**を ptt-pad が受�
 
 - 署名には `tools/sign_image.py`（標準ライブラリだけの Python。ed25519 は RFC 8032 の実装）を使います。
 - **秘密鍵**は、リポジトリに入れません（`*.key` は .gitignore 済み）。置き場所は 2 つ:
-  - GitHub Actions の Secrets `PTT_PAD_SIGNING_KEY`（秘密鍵の 16 進 64 文字）。CI とリリースが、ここから署名します。リリースは、この Secrets が無い・公開鍵が合わないと失敗します。
+  - GitHub の **Environment「release」の Secrets** `PTT_PAD_SIGNING_KEY`（秘密鍵の 16 進 64 文字）。リポジトリ全体の Secrets には**置きません**
+    （リポジトリ全体の Secrets は、どのブランチのワークフローからも読めるので、ワークフローを書き換えたブランチを push すると取り出せてしまいます）。
   - 作った人の手元のバックアップ（パスワード管理ソフトなど）。なくすと、署名付きの更新ができなくなります（そのときは BOOTSEL で、新しい鍵を入れたファームを書き込み直します）。
 - **公開鍵**は、`firmware/update-pubkey.hex` に入れます（公開してよい値です）。
+- 署名するのは、リリースの `sign` ジョブ（`.github/workflows/release.yml`）だけです。このジョブだけが Environment「release」を使い、
+  Environment の設定で「v* タグからだけ」「本人の承認があるときだけ」動きます。ブランチへの push や PR のビルド（`build-uf2`）は、鍵に触れず、署名なしで続きます
+  （その `ptt-pad-app.bin` は、ptt-pad に更新として受け付けられません）。
+- `sign` ジョブはタグの時点のコード（`tools/sign_image.py`）を、鍵を持った状態で動かします。だから、v* タグを作れる人を本人だけにします（下の設定 4）。
+
+### GitHub の画面での設定（本人が行う。1 回だけ）
+
+1. **Environment を作る**: リポジトリの Settings → Environments → New environment → 名前は `release`。
+2. **承認者**: その Environment の「Required reviewers」に本人を入れる（Save）。リリースのたびに、承認のボタンを押すまで `sign` ジョブは止まります。
+   自分が作った実行を自分で承認できるように、「Prevent self-review」は**オフ**のままにします（承認者が本人 1 人のため）。
+3. **デプロイ元を v\* タグに絞る**: 同じ画面の「Deployment branches and tags」→「Selected branches and tags」→ Add → 種類は **Tag**、パターンは `v*`。
+   （ブランチの実行や、v* 以外のタグの実行は、この Environment を使えません。）
+4. **v\* タグの保護**: Settings → Rules → Rulesets → New ruleset → New tag ruleset。Target tags に `v*` を入れ、
+   Restrict creations（作成を制限）、Restrict updates（更新を制限）、Restrict deletions（削除を制限）をオンにする。Bypass list には、本人（リポジトリの管理者）だけを入れる。
+   これで、v* タグを作れるのは本人だけになります（クラウドの開発セッションの push では、タグを作れません）。
+5. **Secrets**: その Environment の「Environment secrets」→ Add secret → 名前 `PTT_PAD_SIGNING_KEY`、値は秘密鍵の中身（下の手順 1 で作ったファイルの 64 文字）。
+   リポジトリ全体の「Repository secrets」には入れないでください。
+
+設定のあとでも、`sign` ジョブは Environment の設定を毎回見ます。設定が足りなくて動かないときは、Actions の実行画面に理由が出ます。
 
 ### 鍵を作る（最初の 1 回）
 
 1. 手元で `python3 tools/sign_image.py keygen`。`ptt-pad-signing.key`（秘密鍵）ができ、公開鍵（16 進 64 文字）が表示されます。
-2. 公開鍵を `firmware/update-pubkey.hex` に入れてコミットする（公開鍵だけ。秘密鍵は渡さない）。
-3. リポジトリの Settings → Secrets and variables → Actions に、`PTT_PAD_SIGNING_KEY` として `ptt-pad-signing.key` の中身を入れる。
-4. 公開鍵を入れてビルドした `ptt-pad-first-flash.uf2` を、BOOTSEL ボタンで書き込む。
-5. 手元で署名するとき（CI を使わない確認）: `python3 tools/sign_image.py sign ptt-pad-app.bin --key ptt-pad-signing.key`（`ptt-pad-app.sig` ができる）。
+   秘密鍵のファイルは、リポジトリのフォルダの外に移して、バックアップを取る。チャットや issue には貼らない。
+2. 公開鍵（表示された 64 文字だけ。公開してよい）を、開発のセッションに渡す。`firmware/update-pubkey.hex` に入れてコミットします（秘密鍵は渡さない）。
+3. 上の「GitHub の画面での設定」の 5 で、秘密鍵を Environment「release」の Secrets に入れる。
+4. 公開鍵を入れてビルドした `ptt-pad-first-flash.uf2` を、BOOTSEL ボタンで書き込む（初回の手順は次の節）。
+5. 手元で署名して試すとき（CI を使わない確認）: `python3 tools/sign_image.py sign ptt-pad-app.bin --key ptt-pad-signing.key`（`ptt-pad-app.sig` ができる）。
+   木曜のような実機の確認は、これで足ります（タグを切らなくてよい）。
 
 ## 初回だけ: ブートローダーを入れる
 
@@ -87,5 +109,5 @@ PttPad は、パッドが古い（更新機能のない）ファームのまま�
 
 - ビルド: `cd bootloader && cargo build --release`、`cd firmware && cargo build --release`（どちらも `thumbv6m-none-eabi`）。
 - 画像の作成: `python3 tools/elf2image.py uf2 out.uf2 <ブートローダーの ELF> <ファームの ELF>`、`python3 tools/elf2image.py bin app.bin <ファームの ELF>`。
-  CI（`build-uf2`）が `ptt-pad-first-flash.uf2` と `ptt-pad-app.bin`（Secrets があれば `ptt-pad-app.sig` も）を作ります。
+  CI（`build-uf2`）が `ptt-pad-first-flash.uf2` と `ptt-pad-app.bin`（署名なし）を作ります。署名付きの `ptt-pad-app.sig` は、リリースの `sign` ジョブだけが作ります。
 - 管理用 HID の命令は `firmware/src/mgmt.rs` の先頭、PC 側は `host/PadManager.cs` と `tools/pad_check.py`。
