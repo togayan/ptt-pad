@@ -1,14 +1,12 @@
 name: release
 
-# v0.1.0 のようなタグを push すると、ファーム(UF2)と PC 側(PttPad)をビルドして Releases に添付する
+# v0.1.0 のようなタグを push すると、ファーム(UF2)と PC 側(PttPad)をビルドして Releases に添付する。
+# 署名の秘密鍵は、Environment「release」の Secrets（PTT_PAD_SIGNING_KEY）にだけ置く。使うのは sign ジョブだけで、
+# その Environment は、承認者（本人）の承認と、v* タグからの実行だけを許す（設定は docs/firmware-update.md）。
+# ブランチへの push や PR のビルド（build-firmware.yml）は、鍵に触れず、署名なしで続ける。
 on:
   push:
     tags: ['v*']
-  workflow_dispatch:
-    inputs:
-      tag:
-        description: 'リリースのタグ (例: v0.1.0)。無ければ実行したコミットに作られる'
-        required: true
 
 # 既定は読み取りだけ。書き込み権限は、リリースを公開する publish ジョブにだけ付ける
 permissions:
@@ -16,7 +14,7 @@ permissions:
 
 env:
   # 手動実行の入力をシェルに直接埋め込まないよう、いったん環境変数に入れて使う
-  TAG: ${{ inputs.tag || github.ref_name }}
+  TAG: ${{ github.ref_name }}
 
 jobs:
   check-tag:
@@ -24,6 +22,10 @@ jobs:
     steps:
       - name: Validate tag name
         run: |
+          if [ "$GITHUB_REF_TYPE" != "tag" ]; then
+            echo "リリースは v* タグの push からだけ作ります" >&2
+            exit 1
+          fi
           if ! printf '%s' "$TAG" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$'; then
             echo "タグ名は vX.Y.Z の形にしてください" >&2
             exit 1
@@ -42,19 +44,83 @@ jobs:
           targets: thumbv6m-none-eabi
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
-          workspaces: firmware
+          workspaces: |
+            firmware
+            bootloader
+      - working-directory: bootloader
+        run: cargo build --release --locked
       - working-directory: firmware
         run: cargo build --release --locked
-      - run: cargo install elf2uf2-rs --version 2.2.0 --locked --no-default-features
-      - run: elf2uf2-rs firmware/target/thumbv6m-none-eabi/release/ptt-pad ptt-pad-$TAG.uf2
+      # 初回に書く UF2（ブートローダー + ファーム）と、PC からの更新に使う .bin
+      - name: Make images
+        run: |
+          mkdir -p fw
+          python3 -I tools/elf2image.py uf2 fw/ptt-pad-first-flash.uf2 \
+            bootloader/target/thumbv6m-none-eabi/release/ptt-pad-bootloader \
+            firmware/target/thumbv6m-none-eabi/release/ptt-pad
+          python3 -I tools/elf2image.py bin fw/ptt-pad-app.bin firmware/target/thumbv6m-none-eabi/release/ptt-pad
+          mkdir -p dist-fw
+          cp fw/ptt-pad-first-flash.uf2 "dist-fw/ptt-pad-first-flash-$TAG.uf2"
+          cp fw/ptt-pad-app.bin "dist-fw/ptt-pad-app-$TAG.bin"
+      # Releases に添付する分
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: release-uf2
-          path: ptt-pad-${{ inputs.tag || github.ref_name }}.uf2
+          path: dist-fw/*
+          if-no-files-found: error
+      # PttPad の zip に同梱する分（firmware フォルダに入る。名前にタグは付けない）
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: bundle-fw
+          path: fw/*
+          if-no-files-found: error
+
+  # 署名だけをするジョブ。鍵（Environment「release」の Secrets）に触れるのは、このジョブだけ。
+  # Environment の設定（承認者・v* タグだけ）が通らないと、このジョブは始まらない。
+  sign:
+    needs: firmware
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    environment: release
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: bundle-fw
+          path: fw
+      - name: Sign app image
+        env:
+          PTT_PAD_SIGNING_KEY: ${{ secrets.PTT_PAD_SIGNING_KEY }}
+        run: |
+          if [ -z "$PTT_PAD_SIGNING_KEY" ]; then
+            echo "Environment「release」の Secrets に PTT_PAD_SIGNING_KEY がありません（docs/firmware-update.md）" >&2
+            exit 1
+          fi
+          out=$(python3 -I tools/sign_image.py sign fw/ptt-pad-app.bin --key-env PTT_PAD_SIGNING_KEY --out fw/ptt-pad-app.sig)
+          # 秘密鍵の公開鍵が、ファームに入れた firmware/update-pubkey.hex と同じことを確かめる（違うと、署名しても受け付けられない）
+          pub=$(printf '%s' "$out" | sed 's/.*公開鍵 //')
+          want=$(grep -v '^#' firmware/update-pubkey.hex | tr -d '[:space:]')
+          if [ "$pub" != "$want" ]; then
+            echo "署名の鍵と firmware/update-pubkey.hex が一致しません" >&2
+            exit 1
+          fi
+          mkdir -p dist-sig
+          cp fw/ptt-pad-app.sig "dist-sig/ptt-pad-app-$TAG.sig"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: release-sig
+          path: dist-sig/*
+          if-no-files-found: error
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: bundle-sig
+          path: fw/ptt-pad-app.sig
           if-no-files-found: error
 
   pc:
-    needs: check-tag
+    needs: [check-tag, firmware, sign]
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -64,17 +130,26 @@ jobs:
         with:
           dotnet-version: 11.0.x
       - run: dotnet publish host/PttPad.csproj -c Release -r win-x64 --self-contained false -o out/PttPad
+      # PttPad が更新に使うファームと、初回に書く UF2 を、zip の firmware フォルダに入れる
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: bundle-fw
+          path: out/PttPad/firmware
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: bundle-sig
+          path: out/PttPad/firmware
       - name: Zip
         shell: pwsh
         run: Compress-Archive -Path out/PttPad/* -DestinationPath "PttPad-win-x64-$env:TAG.zip"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: release-pc
-          path: PttPad-win-x64-${{ inputs.tag || github.ref_name }}.zip
+          path: PttPad-win-x64-${{ github.ref_name }}.zip
           if-no-files-found: error
 
   publish:
-    needs: [firmware, pc]
+    needs: [firmware, sign, pc]
     runs-on: ubuntu-latest
     permissions:
       contents: write

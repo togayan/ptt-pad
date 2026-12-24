@@ -41,7 +41,11 @@ internal sealed class SettingsForm : Form
         new("none", "固定しない"),
     };
 
+    private readonly TrayApp _app;
     private readonly Config _cfg;
+    private readonly Label _fwLabel = new();
+    private Button? _fwUpdate;
+    private readonly System.Windows.Forms.Timer _fwTimer = new() { Interval = 1000 };
     private readonly Label[] _lockLabels = new Label[4];
     private readonly ComboBox[] _normal = new ComboBox[4];
     private readonly ComboBox[] _pres = new ComboBox[4];
@@ -54,12 +58,13 @@ internal sealed class SettingsForm : Form
 
     public SettingsForm(TrayApp app)
     {
+        _app = app;
         _cfg = app.Config;
         Text = "ptt-pad の設定";
         FormBorderStyle = FormBorderStyle.FixedDialog;
         MaximizeBox = false;
         StartPosition = FormStartPosition.CenterScreen;
-        ClientSize = new Size(640, 390);
+        ClientSize = new Size(640, 430);
         Font = new Font("Yu Gothic UI", 9F);
 
         Controls.Add(new Label
@@ -126,14 +131,34 @@ internal sealed class SettingsForm : Form
         _auto.CheckedChanged += (_, _) => AutoChanged();
         Controls.Add(_auto);
 
-        var reset = new Button { Left = 12, Top = 346, Width = 130, Height = 28, Text = "既定値に戻す" };
+        _fwLabel.SetBounds(12, 346, 616, 34);
+        Controls.Add(_fwLabel);
+        var fwUpdate = new Button { Left = 12, Top = 384, Width = 130, Height = 28, Text = "ファームを更新…" };
+        fwUpdate.Click += (_, _) => FirmwareUpdate.Run(_app, this);
+        _fwUpdate = fwUpdate;
+        Controls.Add(fwUpdate);
+
+        var reset = new Button { Left = 150, Top = 384, Width = 130, Height = 28, Text = "既定値に戻す" };
         reset.Click += (_, _) => Reset();
         Controls.Add(reset);
-        var close = new Button { Left = 150, Top = 346, Width = 80, Height = 28, Text = "閉じる" };
+        var close = new Button { Left = 288, Top = 384, Width = 80, Height = 28, Text = "閉じる" };
         close.Click += (_, _) => Close();
         Controls.Add(close);
 
+        _fwTimer.Tick += (_, _) => ShowFirmware();
+        _fwTimer.Start();
+        FormClosed += (_, _) => _fwTimer.Stop();
+        ShowFirmware();
+
         LoadFromConfig();
+    }
+
+    /// <summary>ファームの状態（古いときは記号と文で知らせ、更新のボタンを出す）。</summary>
+    private void ShowFirmware()
+    {
+        var fw = _app.Fw;
+        _fwLabel.Text = fw.Text;
+        if (_fwUpdate != null) _fwUpdate.Visible = fw.NeedsUpdate;
     }
 
     private void LoadFromConfig()

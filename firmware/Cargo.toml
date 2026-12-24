@@ -1,9 +1,9 @@
 [package]
 name = "ptt-pad"
-version = "0.1.0"
+version = "0.2.1"
 edition = "2021"
 license = "MIT"
-description = "BOOTSEL -> Win+Alt+K USB HID keyboard (RP2040 / Embassy)"
+description = "ptt-pad 4 キーのファーム（ベンダー HID。ブートローダー配下で動き、PC から更新できる）"
 
 [dependencies]
 embassy-executor = { version = "0.10", features = ["platform-cortex-m", "executor-thread"] }
@@ -12,6 +12,10 @@ embassy-time = "0.5"
 embassy-usb = "0.6"
 embassy-futures = "0.1"
 embassy-sync = "0.8"
+embassy-usb-driver = "0.2"
+embedded-storage = "0.3"
+embassy-boot-rp = "0.10"
+salty = "0.3"
 cortex-m = { version = "0.7", features = ["inline-asm"] }
 cortex-m-rt = "0.7"
 panic-halt = "1"

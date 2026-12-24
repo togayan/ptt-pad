@@ -27,6 +27,7 @@ internal static class DiagnosticsText
         sb.AppendLine($"モード: {(st.Presentation ? "発表" : "通常")}（スライドショー: {(st.SlideRunning ? "あり" : "なし")}）");
         sb.AppendLine($"Teams: {st.Teams}");
         sb.AppendLine($"音声入力: {st.Voice}");
+        sb.AppendLine($"ファーム: {app.Fw.Text}");
         sb.AppendLine($"ランプ（キー1〜4）: {string.Join(", ", st.Leds)}（0 = 消灯, 1 = 点灯, 2 = ゆっくり点滅, 3 = 速い点滅）");
         sb.AppendLine();
 

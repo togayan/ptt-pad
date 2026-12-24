@@ -8,7 +8,8 @@
     uv run --with hidapi tools/pad_check.py led 2 on     # キー2 の LED を点灯 (on / off / blink / fast)
     uv run --with hidapi tools/pad_check.py led all off  # 全部消灯
     uv run --with hidapi tools/pad_check.py chase        # 順番に点灯を繰り返す (Ctrl+C で終了)
-    uv run --with hidapi tools/pad_check.py bootsel      # 書き込みモード（UF2 ドライブが出る状態）にする。-y で確認なし
+    uv run --with hidapi tools/pad_check.py fwinfo       # ファームのバージョンと、更新できるか（管理用 HID）
+    uv run --with hidapi tools/pad_check.py fwupdate app.bin   # 署名付きの新しいファームを HID で送って入れ替える（app.sig が同じ場所に要る。ストレージは出ない）
 
 pip の場合:  pip install hidapi  のあと  python tools/pad_check.py test
 
@@ -16,11 +17,13 @@ HID の形（ファームの firmware/src/main.rs と同じ）:
     キー番号は、前面から見て左から 1, 2, 3, 4。
     入力 1 バイト: bit0..bit3 = キー1..キー4 が押されている, bit4 = BOOTSEL
     出力 4 バイト: キー1..キー4 の LED  0 = 消灯, 1 = 点灯, 2 = ゆっくり点滅, 3 = 速い点滅
-    書き込みモード命令: 出力が [0xB0, 0x07, 0xF0, 0xA5] のとき、USB ブートローダーへ再起動する
+    書き込みモード（BOOTSEL）へ入る命令は無い（基板の BOOTSEL ボタンだけ）
 """
 import argparse
+import struct
 import sys
 import time
+import zlib
 
 try:
     import hid  # pip install hidapi
@@ -29,10 +32,10 @@ except ImportError:
 
 VID, PID = 0x1209, 0x0001
 VENDOR_USAGE_PAGE = 0xFF00
+MGMT_USAGE_PAGE = 0xFF01  # 管理用 HID（バージョン確認と更新。firmware/src/mgmt.rs）
 KEY_COUNT = 4
 BOOTSEL_BIT = 4
 MODES = {"off": 0, "on": 1, "blink": 2, "fast": 3}
-BOOT_COMMAND = [0xB0, 0x07, 0xF0, 0xA5]  # ファームの BOOT_COMMAND と同じ
 MODE_NAMES = {v: k for k, v in MODES.items()}
 
 
@@ -198,14 +201,94 @@ def cmd_test(pad, _args):
     print("\nすべて OK です。" if failed == 0 else f"\nNG が {failed} 件あります。配線（LED・スイッチ・GND）を確認してください。")
 
 
-def cmd_bootsel(pad, args):
+def open_mgmt():
+    for info in hid.enumerate(VID, PID):
+        if info["usage_page"] == MGMT_USAGE_PAGE:
+            dev = hid.device()
+            dev.open_path(info["path"])
+            return dev
+    return None
+
+
+def mgmt(dev, cmd, timeout_ms=3000, reply=True):
+    """64 バイトのコマンドを送り、同じ種類の返事（64 バイト）を待つ。"""
+    dev.write([0x00] + list(cmd) + [0] * (64 - len(cmd)))
+    if not reply:
+        return None
+    end = time.time() + timeout_ms / 1000
+    while time.time() < end:
+        r = dev.read(64, 200)
+        if r and r[0] == cmd[0]:
+            return bytes(r)
+    return None
+
+
+def cmd_fwinfo(_args):
+    dev = open_mgmt()
+    if dev is None:
+        print("管理用 HID が見つかりません。ファームが古い（更新機能なし）か、ptt-pad が見つかりません。")
+        print("古いなら、ケースを開けて BOOTSEL ボタンを押しながら USB をつなぎ、ptt-pad-first-flash の UF2 を書き込んでください。")
+        return 1
+    r = mgmt(dev, [0x01])
+    if r is None or r[1] != 0:
+        print("返事がありません。")
+        return 1
+    swap = {0: "通常", 1: "入れ替え直後（確認待ち）", 2: "元に戻した直後", 3: "DFU 待ち"}.get(r[11], str(r[11]))
+    print(f"ファーム {r[3]}.{r[4]}.{r[5]}  プロトコル {r[2]}  更新できる: {'はい' if r[6] & 1 else 'いいえ'}  署名の鍵: {'入っている' if r[6] & 2 else '未設定（更新を受け付けない）'}  最大サイズ {struct.unpack('<I', r[7:11])[0]} バイト  状態: {swap}")
+    return 0
+
+
+def cmd_fwupdate(args):
+    data = open(args.file, "rb").read()
+    data += b"\xff" * (-len(data) % 4)
+    dev = open_mgmt()
+    if dev is None:
+        print("管理用 HID が見つかりません（ファームが古い、または未接続）。")
+        return 1
     if not args.yes:
-        ans = input("ptt-pad を書き込みモード（USB ブートローダー）で再起動します。RPI-RP2 ドライブが出ます。よろしいですか？ [y/N] ")
+        ans = input(f"{args.file}（{len(data)} バイト）を ptt-pad に書き込みます。10〜30 秒かかり、その間キーは使えません。よろしいですか？ [y/N] ")
         if ans.strip().lower() not in ("y", "yes"):
             print("やめました。")
-            return
-    pad.dev.write([0x00] + BOOT_COMMAND)
-    print("命令を送りました。数秒後に RPI-RP2 のドライブが出ます。UF2 をコピーしてください。")
+            return 0
+    sig_path = args.sig or (args.file.rsplit(".", 1)[0] + ".sig")
+    try:
+        sig = open(sig_path, "rb").read()
+    except OSError:
+        print(f"署名のファイル {sig_path} が読めません。署名のないファームは、ptt-pad が受け付けません。")
+        return 1
+    if len(sig) != 64:
+        print("署名は 64 バイトのはずです。")
+        return 1
+    crc = zlib.crc32(data) & 0xFFFFFFFF
+    r = mgmt(dev, [0x10] + list(struct.pack("<II", len(data), crc)))
+    if r is None or r[1] != 0:
+        print(f"開始できません（状態 {None if r is None else r[1]}）")
+        return 1
+    off = 0
+    while off < len(data):
+        n = min(56, len(data) - off, 4096 - off % 4096)  # 4096 バイトの境界をまたがない
+        end = off + n
+        wait = end % 4096 == 0 or end == len(data)
+        r = mgmt(dev, [0x11] + list(struct.pack("<I", off)) + [n] + list(data[off:end]), timeout_ms=8000, reply=wait)
+        off = end
+        if wait:
+            if r is None or r[1] != 0 or struct.unpack("<I", r[2:6])[0] != off:
+                print(f"送信に失敗しました（{off} バイト目、状態 {None if r is None else r[1]}）")
+                return 1
+            print(f"\r{off * 100 // len(data)}%", end="", flush=True)
+    print()
+    for part in (0, 1):
+        r = mgmt(dev, [0x14, part] + list(sig[part * 32:part * 32 + 32]))
+        if r is None or r[1] != 0:
+            print(f"署名を送れません（状態 {None if r is None else r[1]}）")
+            return 1
+    r = mgmt(dev, [0x12], timeout_ms=30000)
+    if r is None or r[1] != 0:
+        st = None if r is None else r[1]
+        print(f"仕上げに失敗しました（状態 {st}）" + ("  7 = 署名が合わない, 8 = ファームに署名の鍵が入っていない" if st in (7, 8) else ""))
+        return 1
+    print("入れ替えを予約しました。ptt-pad が再起動して入れ替えます（約 10〜30 秒）。そのあと fwinfo で版を確認してください。")
+    return 0
 
 
 def main():
@@ -215,25 +298,28 @@ def main():
     sub.add_parser("watch", help="押した/離したを表示")
     sub.add_parser("echo", help="押している間だけ、そのキーの LED を点ける")
     sub.add_parser("chase", help="LED を順番に点灯")
-    p = sub.add_parser("bootsel", help="書き込みモード（UF2 ドライブが出る状態）で再起動")
+    sub.add_parser("fwinfo", help="ファームのバージョンと、更新できるか")
+    p = sub.add_parser("fwupdate", help="新しいファーム（app.bin）を HID で送って入れ替える")
+    p.add_argument("file", help="ptt-pad-app.bin")
+    p.add_argument("--sig", help="署名のファイル（省略すると、.bin と同じ場所の同じ名前の .sig）")
     p.add_argument("-y", "--yes", action="store_true", help="確認しない")
     p = sub.add_parser("led", help="LED を設定")
     p.add_argument("key", help="1〜4 または all")
     p.add_argument("mode", choices=list(MODES))
     args = parser.parse_args()
 
+    if args.cmd == "fwinfo":
+        sys.exit(cmd_fwinfo(args))
+    if args.cmd == "fwupdate":
+        sys.exit(cmd_fwupdate(args))
+
     pad = Pad()
     try:
-        {"test": cmd_test, "watch": cmd_watch, "echo": cmd_echo, "chase": cmd_chase, "led": cmd_led, "bootsel": cmd_bootsel}[args.cmd](pad, args)
+        {"test": cmd_test, "watch": cmd_watch, "echo": cmd_echo, "chase": cmd_chase, "led": cmd_led}[args.cmd](pad, args)
     except KeyboardInterrupt:
         print()
     finally:
-        if args.cmd == "bootsel":
-            try:
-                pad.dev.close()  # 再起動するので、消灯の書き込みはしない
-            except Exception:
-                pass
-        elif args.cmd == "led":
+        if args.cmd == "led":
             pad.dev.close()  # led コマンドは消灯せずに終わる
         else:
             pad.close()

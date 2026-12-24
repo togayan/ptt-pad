@@ -1,0 +1,20 @@
+[package]
+name = "ptt-pad-bootloader"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "ptt-pad の更新用ブートローダー（embassy-boot-rp。HID 経由で送った新ファームを入れ替える）"
+
+[dependencies]
+embassy-rp = { version = "0.10", features = ["rp2040"] }
+embassy-boot-rp = "0.10"
+embassy-sync = "0.8"
+embassy-time = "0.5"
+cortex-m = { version = "0.7", features = ["inline-asm", "critical-section-single-core"] }
+cortex-m-rt = "0.7"
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+debug = false
