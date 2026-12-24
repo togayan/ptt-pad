@@ -28,4 +28,10 @@
 2. GitHub の Releases → Draft a new release で、タグ `vX.Y.Z`（Target は `main`）、Release label は **None** で Publish する。
 3. Actions の `release` で、`sign` ジョブを承認する（Review deployments → `release`）。
 
-番号の一致は自動では確かめていないので、タグを作る前に `main` の上の 3 か所を見てください。
+番号の一致は、リリースの最初のジョブ（`check-tag`）が `tools/check_versions.py` で確かめます。
+タグと上の 3 か所が 1 つでも違うと、ビルドも署名もせずに失敗します（`v0.2.2-rc1` のようなタグは、`0.2.2` と比べます）。
+
+タグを作る前に手元で確かめるには、`python3 tools/check_versions.py v0.2.2` を実行します。
+
+失敗したときは、版を直す PR をマージしてから、リリースとタグを削除して作り直します
+（タグは ruleset で守っているので、削除できるのは本人だけです）。
