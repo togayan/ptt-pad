@@ -118,7 +118,7 @@ internal sealed class PadManager : IDisposable
                 Transact(new byte[] { 0x13 }, 1000);
                 return "中止しました。";
             }
-            var len = (int)Math.Min(DataMax, size - off);
+            var len = (int)Math.Min(Math.Min(DataMax, size - off), Block - off % Block); // 4096 バイトの境界をまたがない
             Array.Clear(pkt);
             pkt[0] = 0x11;
             BitConverter.GetBytes(off).CopyTo(pkt, 1);

@@ -266,7 +266,7 @@ def cmd_fwupdate(args):
         return 1
     off = 0
     while off < len(data):
-        n = min(56, len(data) - off)
+        n = min(56, len(data) - off, 4096 - off % 4096)  # 4096 バイトの境界をまたがない
         end = off + n
         wait = end % 4096 == 0 or end == len(data)
         r = mgmt(dev, [0x11] + list(struct.pack("<I", off)) + [n] + list(data[off:end]), timeout_ms=8000, reply=wait)

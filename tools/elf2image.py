@@ -53,17 +53,26 @@ def image(path):
 
 
 def uf2_blocks(chunks):
-    """chunks: [(アドレス, バイト列)]。256 バイトごとのブロックに分けて UF2 にする。"""
-    pieces = []
+    """chunks: [(アドレス, バイト列)]。256 バイトごとのブロックに分けて UF2 にする。
+
+    RP2040 の ROM は、UF2 の 16 ブロック（= 4096 バイトのセクター）ごとに 1 回だけセクターを消す。
+    そのため、使うセクターは端まで 0xFF のブロックで埋めて、必ず 16 ブロックそろえる
+    （そろっていないと、別の領域の端のセクターを後から消して、先に書いた内容を壊すことがある）。
+    """
+    pages = {}
     for addr, data in chunks:
         for i in range(0, len(data), 256):
             part = data[i:i + 256]
             part += b'\xff' * (256 - len(part))
-            pieces.append((addr + i, part))
+            pages[(addr + i) // 256] = part
+    for sector in {p // 16 for p in pages}:
+        for k in range(16):
+            pages.setdefault(sector * 16 + k, b'\xff' * 256)
+    ordered = sorted(pages.items())
     out = bytearray()
-    n = len(pieces)
-    for k, (addr, part) in enumerate(pieces):
-        hdr = struct.pack('<8I', 0x0A324655, 0x9E5D5157, 0x00002000, addr, 256, k, n, RP2040_FAMILY)
+    n = len(ordered)
+    for k, (page, part) in enumerate(ordered):
+        hdr = struct.pack('<8I', 0x0A324655, 0x9E5D5157, 0x00002000, page * 256, 256, k, n, RP2040_FAMILY)
         out += hdr + part + b'\x00' * (476 - 256) + struct.pack('<I', 0x0AB16F30)
     return bytes(out)
 

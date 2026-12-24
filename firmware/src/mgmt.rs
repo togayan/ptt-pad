@@ -205,7 +205,7 @@ where
                 let len = buf[5] as usize;
                 if !active {
                     resp[1] = ST_BUSY;
-                } else if len == 0 || len > DATA_MAX || 6 + len > n || received + len as u32 > size {
+                } else if len == 0 || len > DATA_MAX || 6 + len > n || received + len as u32 > size || blk_len + len > BLOCK {
                     resp[1] = ST_ARGS;
                 } else if off != received {
                     resp[1] = ST_ORDER;

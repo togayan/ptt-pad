@@ -37,6 +37,9 @@ jobs:
         working-directory: firmware
         run: cargo build --release --locked
 
+      - name: Test image tools
+        run: python3 -I tools/tests/test_images.py
+
       # ここでは署名しない（署名の鍵はリリースの sign ジョブだけが使う）。この .bin は、ptt-pad に更新として受け付けられない
       # ELF から、初回に書く UF2（ブートローダー + ファーム）と、PC からの更新に使う .bin を作る
       - name: Make images
