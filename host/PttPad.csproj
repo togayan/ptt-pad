@@ -12,7 +12,8 @@
     <UseWPF>true</UseWPF>
     <ImplicitUsings>disable</ImplicitUsings>
     <Nullable>enable</Nullable>
-    <Version>0.1.0</Version>
+    <!-- ファームと同じ番号にする（docs/versioning.md） -->
+    <Version>0.2.1</Version>
     <AssemblyName>PttPad</AssemblyName>
     <RootNamespace>PttPad</RootNamespace>
     <ApplicationHighDpiMode>SystemAware</ApplicationHighDpiMode>

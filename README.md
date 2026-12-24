@@ -32,6 +32,7 @@ docs/      調査メモ
 - `PttPad-win-x64-vX.Y.Z.zip` … PC 側の常駐プログラム（展開して `PttPad.exe` を実行。`firmware\` フォルダに上の 2 つが入っています）
 
 `vX.Y.Z` のタグを push する（または GitHub の Releases 画面で新しいタグ付きのリリースを作る）と、GitHub Actions が両方をビルドして Releases に添付します。
+ファームと PttPad の版は 1 つで、タグの番号と揃えます（[docs/versioning.md](docs/versioning.md)）。
 
 ## UF2 の落とし方（Actions から）
 
