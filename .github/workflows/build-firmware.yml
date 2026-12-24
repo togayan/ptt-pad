@@ -14,7 +14,7 @@ jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           persist-credentials: false
 
@@ -49,7 +49,7 @@ jobs:
             firmware/target/thumbv6m-none-eabi/release/ptt-pad
           python3 -I tools/elf2image.py bin ptt-pad-app.bin firmware/target/thumbv6m-none-eabi/release/ptt-pad
 
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         with:
           name: ptt-pad-firmware
           path: |
